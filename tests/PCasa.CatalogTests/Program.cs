@@ -124,6 +124,7 @@ internal static class Program
         Run("P4 catalog verify yields to every nonidle task and resumes after work", SchedulerIdleVerifyOnlyWhenOtherWorkFinished, failures);
         Run("Native drag interrupts background only through the central controller", NativeDragYieldIsControllerOwned, failures);
         Run("Deferred NAS P0 does not block reachable idle verification", DeferredP0AllowsP4Admission, failures);
+        Run("First virtual export creates a verified missing destination", FirstVirtualExportDestination, failures);
         Run("Newly deferred NAS P0 does not interrupt running verification", DeferredP0DoesNotPreemptP4, failures);
         Run("Manual P0 package may await nested read while older P0 is queued", NestedPackageCatalogReadDoesNotDeadlockLifo, failures);
         Run("Preempted manual scan waits for requested file mutation then resumes", ManualMutationOvertakesYieldingManualScan, failures);
@@ -1952,6 +1953,28 @@ internal static class Program
                 throw new Exception("Controller lost background job continuity.");
         }
         Check().GetAwaiter().GetResult();
+    }
+
+    private static void FirstVirtualExportDestination()
+    {
+        var top=Path.Combine(Path.GetTempPath(),"pcasa-virtual-export-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var nested=Path.Combine(top,"ConvertedFolders","Album");
+            FolderTreeCopyService.EnsureUnlinkedDirectory(nested);
+            FolderTreeCopyService.EnsureUnlinkedDirectory(nested);
+            if(!Directory.Exists(nested))throw new Exception("Missing destination was not created.");
+            var file=Path.Combine(top,"file");
+            File.WriteAllText(file,"original");
+            try
+            {
+                FolderTreeCopyService.EnsureUnlinkedDirectory(Path.Combine(file,"child"));
+                throw new Exception("File accepted as folder.");
+            }
+            catch(IOException){}
+            if(File.ReadAllText(file)!="original")throw new Exception("Existing file changed.");
+        }
+        finally{if(Directory.Exists(top))Directory.Delete(top,true);}
     }
 
     private static void DeferredP0AllowsP4Admission()

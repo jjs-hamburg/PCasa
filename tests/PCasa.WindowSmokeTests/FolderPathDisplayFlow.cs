@@ -17,7 +17,10 @@ internal static class FolderPathDisplayFlow
         var staging=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pcasa-shell-test-"+Guid.NewGuid().ToString("N")));
         try
         {
-            var album=staging.CreateSubdirectory("Album");
+            var album=new DirectoryInfo(Path.Combine(staging.FullName,"NeverCreatedExportRoot", "Album"));
+            FolderTreeCopyService.EnsureUnlinkedDirectory(album.FullName);
+            FolderTreeCopyService.EnsureUnlinkedDirectory(album.FullName);
+            if(!album.Exists)throw new Exception("First export failed to create its own nested output directory.");
             int copies=0;
             Action prepare=()=>{copies++;File.WriteAllText(Path.Combine(album.FullName,"copy.jpg"),"independent copy");};
             var type=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.ShellFolderDrag",true)!;

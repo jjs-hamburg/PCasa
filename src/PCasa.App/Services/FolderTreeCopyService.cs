@@ -43,6 +43,20 @@ public static class FolderTreeCopyService
         }
     }
 
+    // Only for application-owned output directories. Existing user-selected
+    // destinations still have to exist and pass RejectLinkedAncestors.
+    public static void EnsureUnlinkedDirectory(string path)
+    {
+        path=Path.GetFullPath(path);
+        if(!Directory.Exists(path))
+        {
+            var parent=Path.GetDirectoryName(path)??throw new DirectoryNotFoundException(path);
+            EnsureUnlinkedDirectory(parent);
+            Directory.CreateDirectory(path);
+        }
+        RejectLinkedAncestors(path);
+    }
+
     public static void Materialize(string source,string target,string key,bool published,Action markPublished,CancellationToken token,
         Action<int,string>? progress=null)
     {

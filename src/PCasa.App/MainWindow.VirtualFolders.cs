@@ -126,8 +126,8 @@ public partial class MainWindow
             // Create only an empty directory for native Shell identity.
             // The private PCasa drag format remains usable even when an
             // original is offline; no image is copied for internal moves.
-            FolderTreeCopyService.RejectLinkedAncestors(root);
-            Directory.CreateDirectory(staged);
+            ExpireFavoriteExports();
+            FolderTreeCopyService.EnsureUnlinkedDirectory(staged);
             var data=new DataObject(VirtualFolderDragFormat,id);
             using var shell=new ShellFolderDrag(staged,data,()=>
             {
@@ -749,7 +749,11 @@ public partial class MainWindow
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
-            FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(request.Target)!);
+            var parent=Path.GetDirectoryName(request.Target)!;
+            if(IsConvertedVirtualFolderRoot(parent))
+                FolderTreeCopyService.EnsureUnlinkedDirectory(parent);
+            else
+                FolderTreeCopyService.RejectLinkedAncestors(parent);
             if(Directory.Exists(request.Target)||File.Exists(request.Target))throw new IOException("Destination already exists: "+request.Target);
             if(Directory.Exists(stage))
             {
