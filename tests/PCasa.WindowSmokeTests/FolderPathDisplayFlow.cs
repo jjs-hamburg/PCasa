@@ -297,6 +297,9 @@ internal static class FolderPathDisplayFlow
         }
         try
         {
+            var conversion=type.GetMethod("FavoriteConversionParent",flags)!;
+            if(!Equals(conversion.Invoke(main,new object[]{definitions[long.MaxValue-1]}),target))
+                throw new Exception("Custom favorite conversion did not use the configured parent.");
             // Neither definition ID is present in the transient photo-folder
             // projection. No real destination exists or is scanned.
             field.SetValue(main,definitions);
@@ -350,6 +353,21 @@ internal static class FolderPathDisplayFlow
                 const long sourceId=long.MaxValue-4;
                 definitions.Clear();
                 definitions[sourceId]=new(sourceId,"Virtual","-Best",null,false,placement){SourcePath=nas+@"\A"};
+                var definition=definitions[sourceId];
+                var placements=(Dictionary<string,VirtualAlbumPlacement>)appearance.GetType().GetProperty("VirtualAlbumPlacements")!.GetValue(appearance)!;
+                string key="favorite:"+sourceId;
+                if(!Equals(conversion.Invoke(main,new object[]{definition}),placement=="Parallel"?nas:nas+@"\A"))
+                    throw new Exception("Favorite conversion ignored its original placement.");
+                try
+                {
+                    foreach(var kind in new[]{"Before","After","Child"})
+                    {
+                        placements[key]=new VirtualAlbumPlacement(kind,nas+@"\Anchor");
+                        if(!Equals(conversion.Invoke(main,new object[]{definition}),kind=="Child"?nas+@"\Anchor":nas))
+                            throw new Exception("Favorite conversion ignored its moved placement.");
+                    }
+                }
+                finally{placements.Remove(key);}
                 var standardTree=new TreeView();
                 var sourceRow=new TreeViewItem{Header="A",Tag=PhysicalTag(nas+@"\A",sourceId)};
                 add.Invoke(main,new object[]{standardTree,sourceRow});
@@ -404,6 +422,11 @@ internal static class FolderPathDisplayFlow
             var physicalAlias=Rows(physicalShortcuts).Single().Tag;
             if(!ReferenceEquals(physicalAlias.GetType().GetProperty("Target")!.GetValue(physicalAlias),exact))
                 throw new Exception("Physical favorite shortcut did not bind to its exact actual folder.");
+            physicalTree.Items.Remove(exact);
+            var staleBind=type.GetMethod("BindFavoriteProjection",flags)!.Invoke(main,new object[]{physicalTree,Rows(physicalTree)});
+            if(type.GetMethod("BuildFavoriteShortcutRoot",flags)!.Invoke(main,new object?[]{physicalShortcuts,staleBind}) is not null)
+                throw new Exception("A stale physical favorite still appears as a dead shortcut.");
+
 
 
 

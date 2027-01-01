@@ -235,6 +235,50 @@ internal static class VirtualFolderTests
             throw new Exception("Virtual membership lost on restart.");
         if(VirtualFolderRepository.ValidName("..")||VirtualFolderRepository.ValidName("CON.jpg")||VirtualFolderRepository.ValidName("x/y"))
             throw new Exception("Unsafe virtual folder name accepted.");
+        VerifyFavoriteRenameAndDetach(root);
         Console.WriteLine("Virtual folder hierarchy, counts, independent membership, portable import, pending references and safe removal passed.");
     }
+
+    private static void VerifyFavoriteRenameAndDetach(string parent)
+    {
+        var root=Directory.CreateDirectory(Path.Combine(parent,"favorite-path-regression")).FullName;
+        var library=Directory.CreateDirectory(Path.Combine(root,"library")).FullName;
+        var source=Directory.CreateDirectory(Path.Combine(library,"Magma")).FullName;
+        var original=Path.Combine(source,"original.jpg");File.WriteAllText(original,"original-photo");
+        var db=new LocalDatabase(Path.Combine(root,"favorite.db"));db.Initialize();
+        var folders=new FolderRepository(db);folders.Add(library);
+        var catalog=new ImageCatalogRepository(db);
+        var scanner=new FolderScanner(catalog,new TestImportMedia(root),folders,new BrowseThumbnailProfileRepository(db),()=>new TestExifReader());
+        if(scanner.Scan(folders.GetAll().Single()).Failed!=0)throw new Exception("Favorite fixture scan failed.");
+        var image=catalog.GetImageId(original)??throw new Exception("Missing favorite fixture.");
+        long sourceId;
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {cmd.CommandText="SELECT photo_folder_id FROM images WHERE id=$id";cmd.Parameters.AddWithValue("$id",image);sourceId=Convert.ToInt64(cmd.ExecuteScalar());}
+        var favorites=new FavoriteRepository(db);favorites.Set(new[]{image},true);
+        var custom=Directory.CreateDirectory(Path.Combine(root,"Exports")).FullName;
+        var definition=favorites.CreateFolder(sourceId,"Physical","-Best","Custom",custom);
+        var export=favorites.SynchronizePhysical(sourceId,CancellationToken.None);
+        var before=favorites.ReadFolders()[sourceId];
+        var relocated=Path.Combine(root,"Relocated");
+        Directory.Move(custom,relocated);
+        var rename=new CatalogRenameService(db);rename.RebaseDirectory(custom,relocated,custom,relocated);
+        var after=favorites.ReadFolders()[sourceId];var relocatedExport=Path.Combine(relocated,Path.GetFileName(export));
+        if(after.CustomRoot!=relocated||after.TargetPath!=relocatedExport||after.SourcePath!=source||favorites.ForgetPhysicalFolder(before))
+            throw new Exception("Explicit favorite paths were not rebased, or stale detach succeeded.");
+        var renamed=Path.Combine(library,"Magma-All");Directory.Move(source,renamed);
+        rename.RebaseDirectory(source,renamed,source,renamed);
+        after=favorites.ReadFolders()[sourceId];
+        if(after.SourcePath!=renamed||after.TargetPath!=relocatedExport||favorites.SynchronizePhysical(sourceId,CancellationToken.None)!=relocatedExport)
+            throw new Exception("Moved source lost the verified export reference.");
+        if(!favorites.ForgetPhysicalFolder(after)||favorites.ReadFolders().ContainsKey(sourceId)||!favorites.ReadIds().Contains(image)||
+            !File.Exists(Path.Combine(renamed,"original.jpg"))||!File.Exists(Path.Combine(relocatedExport,"original.jpg")))
+            throw new Exception("Detaching physical definition deleted a favorite or a file.");
+        var virtualDef=favorites.CreateFolder(sourceId,"Virtual","-Best","Parallel");
+        var virtuals=new VirtualFolderRepository(db);var virtualKey="favorite:"+sourceId;
+        var plan=virtuals.ReadPlan(virtualKey);
+        if(plan.Entries.Length!=1||plan.Folders.Single().Name!=virtualDef.DisplayName||!virtuals.DeleteIfUnchanged(virtualKey,plan)||
+            favorites.ReadFolders().ContainsKey(sourceId)||!favorites.ReadIds().Contains(image)||!File.Exists(Path.Combine(renamed,"original.jpg")))
+            throw new Exception("Converted favorite left an alias or removed its original star.");
+    }
+
 }
