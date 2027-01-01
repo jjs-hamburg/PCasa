@@ -591,6 +591,11 @@ public partial class MainWindow
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         _appearance.LastFolderCanonicalPath = Rewrite(
             _appearance.LastFolderCanonicalPath, oldCanonical, newCanonical);
+        foreach(var (id,placement) in _appearance.VirtualAlbumPlacements.ToArray())
+        {
+            var anchor=Rewrite(placement.AnchorPath,oldPath,newPath);
+            if(anchor!=placement.AnchorPath)_appearance.VirtualAlbumPlacements[id]=placement with {AnchorPath=anchor};
+        }
         var empties = _createdEmptyFolderPaths
             .Select(path => Rewrite(path, oldPath, newPath)!)
             .ToArray();

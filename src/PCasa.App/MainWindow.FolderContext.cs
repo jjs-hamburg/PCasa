@@ -412,6 +412,9 @@ public partial class MainWindow
         _dropTargetProjection = await _galleryCatalogReader.ReadAsync(
             _ => ReadFolderTreeConfigurationSnapshot());
         await RefreshCreatedFolderProjectionAsync();
+        // A directory mutation can rebase both the source and explicit target
+        // of a favorite. Read the committed definitions before projecting aliases.
+        _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         _dragTargetValidity.Clear();
         long configurationMs=watch.ElapsedMilliseconds;

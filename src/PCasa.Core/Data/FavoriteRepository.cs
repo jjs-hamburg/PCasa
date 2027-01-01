@@ -178,6 +178,19 @@ public sealed class FavoriteRepository(LocalDatabase database)
     public void RemoveVirtualFolder(long id)
         =>Write("DELETE FROM favorite_folders WHERE source_folder_id=$id AND mode='Virtual'",id);
 
+    // Detach only the physical export bookkeeping. The original image stars,
+    // catalog rows and all physical files remain untouched (including copies).
+    public bool ForgetPhysicalFolder(Folder expected)
+    {
+        if(expected.Mode!="Physical")return false;
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+        cmd.CommandText="DELETE FROM favorite_folders WHERE source_folder_id=$id AND mode='Physical' AND target_path IS $target COLLATE NOCASE";
+        cmd.Parameters.AddWithValue("$id",expected.SourceId);
+        cmd.Parameters.AddWithValue("$target",(object?)expected.TargetPath??DBNull.Value);
+        return cmd.ExecuteNonQuery()==1;
+    }
+
     private void Write(string sql,long id,string? name=null,string? hash=null)
     {
         using var gate=database.EnterCatalogWrite(manual:true);
@@ -260,7 +273,12 @@ public sealed class FavoriteRepository(LocalDatabase database)
             throw new InvalidOperationException("Not a physical favorites folder.");
         var snapshot=ReadSource(id);
         var target=definition.TargetPath??TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot);
-        if(!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot),StringComparison.OrdinalIgnoreCase))
+        bool moved=!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot),StringComparison.OrdinalIgnoreCase);
+        if(FolderExclusionRules.IsAtOrBelow(snapshot.SourcePath,target))
+            throw new IOException("Favorites destination contains the source folder.");
+        // Never create a new destination at a stale recorded path. A moved
+        // existing export must still contain evidence of its managed copies.
+        if(moved&&!definition.Created)
             throw new IOException("The source folder was moved; the recorded export is no longer at its configured destination.");
         if(!Directory.Exists(snapshot.SourcePath))throw new IOException("Source folder is unavailable.");
         RejectLinks(snapshot.SourcePath);
@@ -281,6 +299,9 @@ public sealed class FavoriteRepository(LocalDatabase database)
         if(!Directory.Exists(target))throw new IOException("Favorites destination is unavailable: "+target);
         RejectLinks(target);
         var copies=ReadCopies(id);
+        if(moved&&!copies.Any(pair=>File.Exists(Child(target,pair.Key))&&
+            string.Equals(Digest(Child(target,pair.Key)),pair.Value,StringComparison.Ordinal)))
+            throw new IOException("The relocated favorites destination cannot be verified. Detach the old definition before creating a new export.");
         var wanted=snapshot.Files.ToDictionary(f=>f.Name,StringComparer.OrdinalIgnoreCase);
         // Preflight ownership before the first removal. Existing unmanaged
         // files are never adopted or overwritten, even if names match.

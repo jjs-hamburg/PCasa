@@ -257,6 +257,8 @@ public sealed class CatalogRenameService(LocalDatabase database)
             ("images", "canonical_path", true),
             ("photo_folders", "local_path", false),
             ("photo_folders", "canonical_path", true),
+            ("favorite_folders", "target_path", false),
+            ("favorite_folders", "custom_root", false),
             ("monitored_folders", "local_path", false),
             ("monitored_folders", "canonical_path", true),
             ("created_photo_directories", "local_path", false),
