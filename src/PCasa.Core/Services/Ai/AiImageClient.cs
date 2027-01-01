@@ -11,7 +11,7 @@ public sealed record AiModel(string Id, string Name);
 public sealed record AiImageInput(byte[] Bytes, string MimeType);
 public sealed record AiImageRequest(AiProvider Provider, string Model, string Prompt,
     AiImageInput? Input, string? AspectRatio = null, string? Resolution = null,
-    string? Quality = null);
+    string? Quality = null, IReadOnlyList<AiImageInput>? ContextImages = null);
 public sealed record AiImageResult(byte[] Bytes, string MimeType, JsonElement? Usage);
 
 /// <summary>Single stateless entry point for image generation and editing.
@@ -73,6 +73,7 @@ public sealed class AiImageClient(HttpClient http)
         if (job.Input is { } input &&
             (!SupportedMime.Contains(input.MimeType) || input.Bytes.Length == 0))
             throw new ArgumentException("Nicht unterstütztes KI-Eingabeformat.");
+        AiSeriesPlan.ValidateRequest(job);
         using var request = job.Provider == AiProvider.OpenAI
             ? OpenAiRequest(job, key) : GeminiRequest(job, key);
         progress?.Report(AiPhase.Sending);
@@ -87,6 +88,15 @@ public sealed class AiImageClient(HttpClient http)
             HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         progress?.Report(AiPhase.Receiving);
         using var json = await ReadAsync(response, job.Provider, key, job.Model, job.Prompt, token).ConfigureAwait(false);
+        if(job.ContextImages is {Count:>0})
+        {
+            int images=job.Provider==AiProvider.OpenAI
+                ?json.RootElement.GetProperty("data").EnumerateArray().Count(i=>i.TryGetProperty("b64_json",out _))
+                :json.RootElement.GetProperty("candidates").EnumerateArray().Where(c=>c.TryGetProperty("content",out _))
+                    .SelectMany(c=>c.GetProperty("content").GetProperty("parts").EnumerateArray())
+                    .Count(p=>(!p.TryGetProperty("thought",out var thought)||thought.ValueKind!=JsonValueKind.True)&&p.TryGetProperty("inlineData",out _));
+            if(images!=1)throw new InvalidDataException("KI hat nicht genau ein Zielbild zurückgegeben; keine automatische Zuordnung.");
+        }
         return job.Provider == AiProvider.OpenAI ? ParseOpenAi(json.RootElement) : ParseGemini(json.RootElement);
     }
 
@@ -139,6 +149,13 @@ public sealed class AiImageClient(HttpClient http)
         if (job.Quality is { Length: > 0 }) fields["quality"] = job.Quality;
         if (job.Input is not { } input)
             request.Content = JsonContent.Create(fields);
+        else if(job.ContextImages is {Count:>0} context)
+        {
+            // The documented JSON image-array form avoids ambiguous multipart field names.
+            fields["images"]=new[]{input}.Concat(context).Select(image=>new
+                {image_url="data:"+image.MimeType+";base64,"+Convert.ToBase64String(image.Bytes)}).ToArray();
+            request.Content=JsonContent.Create(fields);
+        }
         else
         {
             var multipart = new MultipartFormDataContent();
@@ -160,6 +177,8 @@ public sealed class AiImageClient(HttpClient http)
         if (job.Input is { } input)
             parts.Add(new { inlineData = new { mimeType = input.MimeType,
                 data = Convert.ToBase64String(input.Bytes) } });
+        foreach(var image in job.ContextImages??Array.Empty<AiImageInput>())
+            parts.Add(new { inlineData = new { mimeType=image.MimeType, data=Convert.ToBase64String(image.Bytes) } });
         var config = new Dictionary<string, object> { ["responseModalities"] = new[] { "TEXT", "IMAGE" } };
         var imageConfig = new Dictionary<string, string>();
         if (job.AspectRatio is { Length: > 0 }) imageConfig["aspectRatio"] = job.AspectRatio;

@@ -54,6 +54,18 @@ public static class AiStandardPrompts
             (812,"Historisches Gemälde","Portrait im Wunsch-Malstil.","Verwandle das Portrait in ein eigenständiges historisch anmutendes Gemälde im Malstil %Kunststil%. Verwende passende Maltechnik, Lichtführung und Texturen. Erhalte die Wiedererkennbarkeit."),
             (813,"Wackelkopf","Eine lustige Wackelkopffigur aus dem Portrait.","Gestalte die Person als originelle Wackelkopffigur mit übergroßem Kopf, kleinem Körper, detailreichem Sockel und charmantem Gesichtsausdruck wie bei einer Sammlerfigur."),
             (814,"Verrückte Welt","Eine absurde, surrealistische Bildumgebung.","Versetze das Hauptmotiv in eine originelle, absurde und surrealistische Welt. Verwende überraschende Größenverhältnisse, spielerische Perspektiven und eine stimmige traumhafte Atmosphäre. Zusätzliche Idee: %Idee%."));
+        Group(9,"Mehrfachverarbeitung",
+            (901,"Fotoserie kolorieren","Konsistente natürliche Farben für eine historische Serie.","Koloriere die Zielaufnahme naturgetreu. Gleiche die Farben wiederkehrender Personen, Kleidung, Gebäude, Fahrzeuge und Gegenstände anhand der übrigen Aufnahmen ab. Bewahre individuelle Beleuchtung, Identität, Bildausschnitt und historische Details."),
+            (902,"Kolorieren mit Referenzbildern","Vorhandene Farbfotos als Farbvorlage.","Koloriere die Zielaufnahme naturgetreu. Verwende die Referenzbilder als Farbvorlage für wiederkehrende Motive und Materialien. Bewahre Identität, Bildausschnitt, Beleuchtung und historische Details."),
+            (903,"Fotoserie restaurieren","Abgestimmte behutsame Restaurierung.","Restauriere die Zielaufnahme behutsam. Entferne Staub, Kratzer, Risse und Flecken; stimme die Restaurierung auf die Serie ab. Bewahre Gesichtszüge, Texturen, Bildausschnitt und historische Details."),
+            (904,"Farben harmonisieren","Farbstimmung innerhalb der Serie abstimmen.","Harmonisiere Farbpalette und Farbstimmung der Zielaufnahme mit der Serie. Bewahre natürliche Hauttöne, Motiv, Bildausschnitt und die individuelle Lichtsituation."),
+            (905,"Belichtung harmonisieren","Belichtung und Kontrast abstimmen.","Harmonisiere Belichtung, Kontrast und Tonwerte der Zielaufnahme mit der Serie. Bewahre lokale Lichtverhältnisse und Details in Lichtern und Schatten."),
+            (906,"Weißabgleich harmonisieren","Farbtemperatur innerhalb der Serie abstimmen.","Stimme den Weißabgleich der Zielaufnahme auf die Serie ab. Bewahre die tatsächliche Lichtsituation und natürliche Farben, insbesondere Hauttöne."),
+            (907,"Bildstil vereinheitlichen","Gemeinsame Bildästhetik für eine Serie.","Gestalte die Zielaufnahme mit einer zur Serie passenden fotografischen Ästhetik: %Bildstil%. Harmonisiere Farben, Tonwerte und Textur, ohne Motiv, Identität oder Ausschnitt zu verändern."),
+            (908,"Bildstil übertragen","Bildästhetik aus Referenzaufnahmen übernehmen.","Übertrage nur die fotografische Bildästhetik der Referenzen auf die Zielaufnahme: Farbpalette, Tonwerte und Textur. Übertrage keine Motive, Personen oder Bildkompositionen."));
+        var series=groups[^1].Prompts;
+        for(int i=0;i<series.Count;i++)
+            series[i]=series[i] with {Mode=i is 1 or 7?AiProcessingMode.References:AiProcessingMode.Series};
         var library=new AiPromptLibrary(groups);
         library.Validate();
         return library;
@@ -67,7 +79,7 @@ public static class AiStandardPrompts
         {
             var group=library.AllGroups().FirstOrDefault(g=>g.Id==supplied.Id);
             var missing=supplied.Prompts.Where(p=>!library.AllGroups().SelectMany(g=>g.Prompts)
-                .Any(existing=>existing.Id==p.Id||(existing.Title==p.Title&&existing.Text==p.Text))).ToArray();
+                .Any(existing=>existing.Id==p.Id||(existing.Title==p.Title&&existing.Text==p.Text&&existing.Mode==p.Mode))).ToArray();
             if(missing.Length==0)continue;
             if(group is null)
             {

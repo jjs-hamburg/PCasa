@@ -2,8 +2,10 @@ using System.Text.Json;
 
 namespace PCasa.App.Services.Ai;
 
+public enum AiProcessingMode { Individual, Series, References }
+
 // Legacy PreferredProvider JSON fields are intentionally ignored by deserialization.
-public sealed record AiPrompt(Guid Id, string Title, string Text, bool Favorite = false, string? Description = null);
+public sealed record AiPrompt(Guid Id, string Title, string Text, bool Favorite = false, string? Description = null, AiProcessingMode Mode = AiProcessingMode.Individual);
 public sealed record AiPromptGroup(Guid Id, string Title, List<AiPromptGroup> Groups, List<AiPrompt> Prompts);
 public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
 {
@@ -52,11 +54,11 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
         return group;
     }
 
-    public AiPrompt AddPrompt(Guid group, string title, string text, string? description=null)
+    public AiPrompt AddPrompt(Guid group, string title, string text, string? description=null, AiProcessingMode mode=AiProcessingMode.Individual)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text, Description:description);
+        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text, Description:description, Mode:mode);
         FindGroup(group).Prompts.Add(prompt);
         return prompt;
     }
@@ -140,7 +142,7 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
                     throw new InvalidDataException("Ungültiges Prompt-Thema.");
                 foreach (var p in g.Prompts)
                     if (p is null || p.Id == Guid.Empty || !ids.Add(p.Id) ||
-                        string.IsNullOrWhiteSpace(p.Title) || string.IsNullOrWhiteSpace(p.Text))
+                        string.IsNullOrWhiteSpace(p.Title) || string.IsNullOrWhiteSpace(p.Text) || !Enum.IsDefined(p.Mode))
                         throw new InvalidDataException("Ungültiger Prompt.");
                 ValidateGroups(g.Groups, depth + 1);
             }
