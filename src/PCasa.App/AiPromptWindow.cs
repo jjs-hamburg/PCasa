@@ -97,7 +97,11 @@ internal sealed class AiPromptWindow : Window
         tools.Children.Add(Button("Importieren",Import));
         tools.Children.Add(Button("Exportieren",()=>Export(_library)));
         tools.Children.Add(Button(UiLanguage.T("Standard-Prompts importieren"),()=>ImportStandardPrompts()));
-        root.Children.Add(tools);
+        var toolFrame=new Border{Child=tools,Margin=new Thickness(0,7,0,4),
+            Padding=new Thickness(3,5,3,3),BorderThickness=new Thickness(0,1,0,0)};
+        toolFrame.SetResourceReference(Border.BackgroundProperty,"PcasaPanelAltBrush");
+        toolFrame.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
+        bottom.Children.Add(toolFrame);
         _editor.Visibility=Visibility.Collapsed;
         AddPromptFields(_editor,_promptTitle,_description,_text);
         var editorButtons=PromptSaveButtons(()=>SaveDraft(false),()=>SaveDraft(true),
@@ -252,6 +256,8 @@ internal sealed class AiPromptWindow : Window
         {
             var tile=new PcasaCapsuleButton{Content=(prompt.Favorite?"★ ":"")+prompt.Title,IsSelected=_selected?.Id==prompt.Id,ToolTip=string.IsNullOrWhiteSpace(prompt.Description)?null:prompt.Description};
             tile.SetResourceReference(StyleProperty,"PcasaCapsuleButtonStyle");
+            tile.FontSize=10.5;tile.Height=21;tile.Padding=new Thickness(7,0,7,2);
+            tile.Margin=new Thickness(2,1,2,1);
             tile.Click+=(_,_)=>
             {
                 if(!LibraryOnly&&_selected?.Id==prompt.Id){_selected=null;_selectedGroup=null;}

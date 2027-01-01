@@ -118,7 +118,7 @@ public partial class MainWindow
         line.SetValue(Border.MarginProperty,new Thickness(4,0,4,0));
         line.SetResourceReference(Border.BackgroundProperty,"PcasaDividerBrush");
         return new TreeViewItem{Tag=new FolderSectionDividerTag(),IsEnabled=false,
-            Focusable=false,IsHitTestVisible=false,Height=5,
+            Focusable=false,IsHitTestVisible=false,Height=13,
             Template=new ControlTemplate(typeof(TreeViewItem)){VisualTree=line}};
     }
 
