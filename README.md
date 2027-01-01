@@ -1,6 +1,6 @@
 # PCasa – ein Picasa-inspirierter Fotomanager
 
-Ich habe PCasa ausschließlich für meinen eigenen Bedarf entwickelt. Ausgangspunkt war Picasa und der Wunsch, meine große Fotosammlung mit einer modernen Fotoverwaltung zu verwalten, bei der ich selbst die Kontrolle über das Einlesen der Bilder und die Datenbank habe.
+Ich habe jahrelang nach einer Fotoverwaltung gesucht, die Picasa für meine Anforderungen ersetzen könnte. Da ich keine passende Alternative gefunden habe, habe ich PCasa selbst entwickelt – ausschließlich für meinen eigenen Bedarf.
 
 ![PCasa – Galerie, Ordnerbaum und GPS-Karte](docs/screenshots/pcasa-gallery.webp)
 
