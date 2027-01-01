@@ -151,8 +151,15 @@ public partial class MainWindow
                 }
                 catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.ShellPreparation",ex);throw;}
             });
-            using(_scheduler.BeginNativeDragInteraction())
-                shell.Drag(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+            // The Alpha.283 transport and deferred preparation stay intact.
+            // Feedback is owned by the drag source only.
+            row.GiveFeedback+=VirtualFolderDragFeedback.Show;
+            try
+            {
+                using(_scheduler.BeginNativeDragInteraction())
+                    DragDrop.DoDragDrop(row,shell.Data,DragDropEffects.Copy|DragDropEffects.Move);
+            }
+            finally{row.GiveFeedback-=VirtualFolderDragFeedback.Show;}
             if(_virtualFolderInternalDropAccepted){handedToShell=false;return;}
             // Optimized Explorer moves may return NONE from DoDragDrop. Only
             // the logical shell receipt AND complete disappearance of the

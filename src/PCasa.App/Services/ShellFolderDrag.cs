@@ -12,7 +12,6 @@ namespace PCasa.App.Services;
 internal sealed class ShellFolderDrag : IDisposable
 {
     private readonly NativeDataObject _native;
-    private readonly NativeDataObject _dragData;
     public DataObject Data {get;}
 
     public ShellFolderDrag(string folder,DataObject internalData) : this(folder,internalData,null) {}
@@ -28,8 +27,7 @@ internal sealed class ShellFolderDrag : IDisposable
             Marshal.ThrowExceptionForHR(SHCreateDataObject(parent,1,[ILFindLastID(item)],
                 (NativeDataObject)internalData,ref iid,out var native));
             _native=native;
-            _dragData=materialize is null?native:new DeferredShellData(native,materialize);
-            Data=new DataObject((object)_dragData);
+            Data=new DataObject((object)(materialize is null?native:new DeferredShellData(native,materialize)));
             // A virtual folder has no drive of its own. Default to copy;
             // Windows Shift explicitly requests Move, Ctrl requests Copy.
             SetEffect("Preferred DropEffect",(int)DragDropEffects.Copy);
@@ -114,14 +112,6 @@ internal sealed class ShellFolderDrag : IDisposable
         catch(COMException){return 0;}
     }
 
-    // Use the Shell's own IDropSource and drag image/feedback. WPF's
-    // generic DoDragDrop source does not supply a Shell drag image.
-    public void Drag(IntPtr hwnd)
-    {
-        Marshal.ThrowExceptionForHR(SHDoDragDrop(hwnd,_dragData,IntPtr.Zero,
-            (uint)(DragDropEffects.Copy|DragDropEffects.Move),out _));
-    }
-
     public bool ConfirmedMove
     {
         get
@@ -134,10 +124,6 @@ internal sealed class ShellFolderDrag : IDisposable
         }
     }
     public void Dispose(){if(Marshal.IsComObject(_native))Marshal.ReleaseComObject(_native);}
-
-    [DllImport("shell32.dll",ExactSpelling=true)]
-    private static extern int SHDoDragDrop(IntPtr hwnd,[MarshalAs(UnmanagedType.Interface)] NativeDataObject data,
-        IntPtr dropSource,uint effects,out uint effect);
 
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     private static extern int SHParseDisplayName(string name,IntPtr binding,out IntPtr pidl,uint mask,out uint attributes);
