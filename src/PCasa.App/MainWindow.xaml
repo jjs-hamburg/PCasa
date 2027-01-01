@@ -1251,7 +1251,7 @@
                         </Viewbox>
 
                     </Grid>
-                    <TreeView x:Name="FoldersTree" ToolTipService.IsEnabled="False"
+                    <TreeView x:Name="FoldersTree" Style="{StaticResource PcasaFolderTreeStyle}" ToolTipService.IsEnabled="False"
                               Grid.Row="2"
                               Background="Transparent"
                               BorderThickness="0"
@@ -1313,7 +1313,7 @@
                     </TreeView>
                     <!-- Independent flat projection: never clears, selects or scrolls
                          the real tree. Hidden preserves its measured viewport. -->
-                    <TreeView x:Name="FlatFoldersTree" Grid.Row="2"
+                    <TreeView x:Name="FlatFoldersTree" Style="{StaticResource PcasaFolderTreeStyle}" Grid.Row="2"
                               Visibility="Collapsed" ToolTipService.IsEnabled="False"
                               Background="Transparent" BorderThickness="0"
                               ClipToBounds="True"

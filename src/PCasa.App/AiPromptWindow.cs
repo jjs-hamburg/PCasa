@@ -33,11 +33,8 @@ internal sealed class AiPromptWindow : Window
     private Guid? _selectedGroup;
     private bool _generated, _draftOpen;
     private readonly int _targetCount;
-    private readonly string[] _targetPaths;
     private AiProcessingMode _draftMode;
-    private readonly StackPanel _modeControls=new(),_references=new();
-    private readonly TextBlock _referenceNames=new(){TextWrapping=TextWrapping.Wrap};
-    private string[] _referencePaths=[];
+    private readonly StackPanel _modeControls=new();
     private AiProcessingMode CurrentMode=>_draftOpen?_draftMode:_selected?.Mode??AiProcessingMode.Individual;
     private int _modelRevision;
     private bool _showPromptPreview;
@@ -50,8 +47,7 @@ internal sealed class AiPromptWindow : Window
 
     public AiPromptWindow(AiSettings settings, AiPromptLibrary library, AiImageClient? client,string[]? targetPaths)
     {
-        _targetPaths=targetPaths??[];
-        _targetCount=Math.Max(1,_targetPaths.Length);
+        _targetCount=Math.Max(1,targetPaths?.Length??0);
         _settings = settings; _library = library; _client = client;
         _showPromptPreview=settings.ShowPromptPreview;
         _expanded = new(settings.ExpandedGroups ?? []);
@@ -78,7 +74,8 @@ internal sealed class AiPromptWindow : Window
         var bottom=new StackPanel{Margin=new Thickness(12,0,12,4)};
         Grid.SetRow(bottom,1);layout.Children.Add(bottom);
         var scroll=new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,ClipToBounds=true };
-        layout.Children.Add(scroll);
+        var body=new DockPanel();
+        layout.Children.Add(body);
         if(!LibraryOnly)
         {
         var task = Row(root,"Aufgabe");
@@ -101,12 +98,6 @@ internal sealed class AiPromptWindow : Window
         root.Children.Add(new Separator());
         }
         root.Children.Add(_groups);
-        if(!LibraryOnly)
-        {
-            _references.Children.Add(Button("Referenzbilder auswählen …",SelectReferences));
-            _references.Children.Add(_referenceNames);
-            root.Children.Add(_references);
-        }
         var tools = new WrapPanel();
         tools.Children.Add(Button("+ Thema",()=>AddGroup(null)));
         tools.Children.Add(LibraryOnly?Button(UiLanguage.T("Neuer Prompt"),()=>
@@ -123,14 +114,16 @@ internal sealed class AiPromptWindow : Window
         toolFrame.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
         bottom.Children.Add(toolFrame);
         _editor.Visibility=Visibility.Collapsed;
-        AddPromptFields(_editor,_promptTitle,_description,_text);
-        _editor.Children.Add(_modeControls);
+        AddPromptFields(_editor,_promptTitle,_description,_text,()=>_editor.Children.Add(_modeControls));
         var editorButtons=PromptSaveButtons(()=>SaveDraft(false),()=>SaveDraft(true),
             ()=>{_draftOpen=true;_editor.Visibility=Visibility.Collapsed;});
         editorButtons.SetBinding(VisibilityProperty,new System.Windows.Data.Binding(nameof(Visibility)){Source=_editor});
         editorButtons.Name="PromptSaveButtons";
         bottom.Children.Add(editorButtons);
-        root.Children.Add(_editor);
+        _editor.Margin=new Thickness(12,0,12,4);
+        DockPanel.SetDock(_editor,Dock.Bottom);body.Children.Add(_editor);
+        body.Children.Add(scroll);
+        _editor.IsVisibleChanged+=(_,_)=>{MinHeight=_editor.Visibility==Visibility.Visible?Math.Min(490,MaxHeight):260;};
         _text.Height=95;_text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
         bottom.Children.Add(_status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
@@ -145,7 +138,7 @@ internal sealed class AiPromptWindow : Window
             if(settings.Height is double h && double.IsFinite(h) && h>=MinHeight)
             {SizeToContent=SizeToContent.Manual;Height=Math.Min(h,MaxHeight);}
         };
-        scroll.SizeChanged+=(_,_)=>{if(SizeToContent==SizeToContent.Manual)_text.Height=Math.Clamp(scroll.ViewportHeight-125,95,Math.Max(95,scroll.ViewportHeight));};
+
         Closed+=(_,_)=>{_modelRevision++;if(!LibraryOnly)SaveSettings();};
         RefreshGroups();UpdateExecute();
     }
@@ -240,19 +233,7 @@ internal sealed class AiPromptWindow : Window
     private string CurrentText=>_draftOpen?_text.Text:_selected?.Text??"";
     private void UpdateExecute()
     {
-        _references.Visibility=!LibraryOnly&&!_generated&&CurrentMode==AiProcessingMode.References?Visibility.Visible:Visibility.Collapsed;
         _execute.IsEnabled=_model is not null&&!string.IsNullOrWhiteSpace(CurrentText);
-    }
-    private void SelectReferences()
-    {
-        var picker=new OpenFileDialog{Multiselect=true,Filter="Bilder|*.jpg;*.jpeg;*.png;*.webp;*.tif;*.tiff;*.bmp;*.arw;*.dng|Alle Dateien|*.*"};
-        if(picker.ShowDialog(this)!=true)return;
-        var paths=picker.FileNames.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if(paths.Intersect(_targetPaths,StringComparer.OrdinalIgnoreCase).Any())
-        {_status.Text="Zielbilder dürfen nicht gleichzeitig Referenzbilder sein.";return;}
-        _referencePaths=paths;
-        _referenceNames.Text=string.Join("\n",paths);
-        _status.Text=CostText();
     }
     private static void AddModeFields(Panel panel,AiProcessingMode mode,Action<AiProcessingMode> set)
     {
@@ -261,10 +242,10 @@ internal sealed class AiPromptWindow : Window
         Radio(row,"processing","Gemeinsam",mode==AiProcessingMode.Series,()=>set(AiProcessingMode.Series));
         Radio(row,"processing","Mit Referenzen",mode==AiProcessingMode.References,()=>set(AiProcessingMode.References));
     }
-    private static void AddPromptFields(Panel panel,TextBox title,TextBox description,TextBox text)
+    private static void AddPromptFields(Panel panel,TextBox title,TextBox description,TextBox text,Action addMode)
     {
         foreach(var field in new[]{(Label:"Name",Box:title),(Label:"Beschreibung (optional)",Box:description),(Label:"Prompt",Box:text)})
-        {panel.Children.Add(new TextBlock{Text=UiLanguage.T(field.Label),Margin=new Thickness(0,3,0,1)});panel.Children.Add(field.Box);}
+        {if(ReferenceEquals(field.Box,text))addMode();panel.Children.Add(new TextBlock{Text=UiLanguage.T(field.Label),Margin=new Thickness(0,3,0,1)});panel.Children.Add(field.Box);}
     }
     private void ToggleEditor()
     {
@@ -447,9 +428,9 @@ internal sealed class AiPromptWindow : Window
         var panel=new StackPanel();
         var title=new TextBox{Text=selection.PromptTitle??""};
         var description=new TextBox{Text=selection.PromptDescription??selected?.Description??"",AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MaxHeight=80,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};AddPromptFields(panel,title,description,editor);
+        var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         var mode=selection.Mode;
-        AddModeFields(panel,mode,value=>mode=value);
+        AddPromptFields(panel,title,description,editor,()=>AddModeFields(panel,mode,value=>mode=value));
         void Save(bool copy)
         {
             try
@@ -550,11 +531,11 @@ internal sealed class AiPromptWindow : Window
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
         var mode=CurrentMode;
-        var references=mode==AiProcessingMode.References?_referencePaths:[];
+
         try
         {
             if(_generated&&mode!=AiProcessingMode.Individual)throw new ArgumentException("Mehrbild-Prompts benötigen vorhandene Zielbilder.");
-            AiSeriesPlan.ValidateSelection(mode,_provider,_model,_targetCount,references.Length);
+            AiSeriesPlan.ValidateSelection(mode,_provider,_model,_targetCount,mode==AiProcessingMode.References?1:0);
         }
         catch(ArgumentException ex){_status.Text=ex.Message;return;}
         var template=CurrentText;
@@ -562,7 +543,7 @@ internal sealed class AiPromptWindow : Window
         if(values.Count>0&&!AskParameters(template,values))return;
         var expanded=AiPromptParameters.Expand(template,values);
         var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
-        Selection=new(request,_draftOpen&&!string.IsNullOrWhiteSpace(_promptTitle.Text)?_promptTitle.Text.Trim():_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,_draftOpen?_description.Text:_selected?.Description,mode,references);
+        Selection=new(request,_draftOpen&&!string.IsNullOrWhiteSpace(_promptTitle.Text)?_promptTitle.Text.Trim():_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,_draftOpen?_description.Text:_selected?.Description,mode);
         DialogResult=true;
     }
     private bool AskParameters(string template,Dictionary<string,string> values)
