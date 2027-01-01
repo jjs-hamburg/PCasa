@@ -54,9 +54,14 @@ internal static class DurablePauseFlow
             scheduler.EnableDurablePackages(database);
             var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var fail=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var package=new SchedulerTaskPackage(key);
-            package.AddStep(async _=>{entered.TrySetResult();await fail.Task;throw new IOException("intentional failure");});
-            var write=scheduler.EnqueueDurablePackageAsync(package,"test-write","{}",SchedulerPriority.ManualAction);
+            scheduler.RegisterDurablePackageType("test-write",(recipeKey,payload) =>
+            {
+                var package=new SchedulerTaskPackage(recipeKey);
+                package.AddStep(async _=>{entered.TrySetResult();await fail.Task;throw new IOException("intentional failure");});
+                return package;
+            });
+            scheduler.RecoverDurablePackages();
+            var write=scheduler.EnqueueDurableRecipeAsync(key,"test-write","{}",SchedulerPriority.ManualAction);
             try
             {
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
@@ -97,6 +102,8 @@ internal static class DurablePauseFlow
         await using(var scheduler=new PCasaScheduler())
         {
             scheduler.EnableDurablePackages(database);
+            if(scheduler.RecoverDurablePackages().Count!=0||journal.Pending().Any(x=>x.Key==key))
+                throw new Exception("Deleted error was restored after restart.");
             await scheduler.EnqueueAsync("test:idle-after-restart",SchedulerPriority.Idle,_=>Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(8));
         }
     }
