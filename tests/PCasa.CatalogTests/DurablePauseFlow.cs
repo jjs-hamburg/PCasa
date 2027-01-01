@@ -29,7 +29,7 @@ internal static class DurablePauseFlow
             ExerciseNewImportPreemptsOlderManualScan(dir).GetAwaiter().GetResult();
             ExerciseAcceptedRecipeReservesRank(dir).GetAwaiter().GetResult();
             ExerciseFailedJobReleasesIdle(dir).GetAwaiter().GetResult();
-            ExerciseIdleRotation().GetAwaiter().GetResult();
+            ExerciseIdleRotation(dir).GetAwaiter().GetResult();
             Console.WriteLine("DURABLE / AUTOMATIC PAUSE, RESUME, PRIORITY PASS");
             return 0;
         }
@@ -44,11 +44,13 @@ internal static class DurablePauseFlow
         }
     }
 
-    private static async Task ExerciseIdleRotation()
+    private static async Task ExerciseIdleRotation(string dir)
     {
         await using var scheduler=new PCasaScheduler();
         var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peerEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peerRelease=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var order=new List<string>();int cursor=0;
         var pixels=scheduler.EnqueueAsync("pixels:backfill",SchedulerPriority.Idle,async token=>
         {
@@ -63,16 +65,29 @@ internal static class DurablePauseFlow
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            var peer=scheduler.EnqueueAsync("test:idle-peer",SchedulerPriority.Idle,_=>
-            {order.Add("peer");return Task.CompletedTask;});
+            var peer=scheduler.EnqueueAsync("test:idle-peer",SchedulerPriority.Idle,async _=>
+            {order.Add("peer");peerEntered.TrySetResult();await peerRelease.Task;});
             release.TrySetResult();
+            await peerEntered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            var yielded=scheduler.Snapshot().Single(x=>x.Key=="pixels:backfill");
+            if(yielded.State!=SchedulerJobState.Queued||
+                SchedulerTaskView.IdleMaintenanceStatus(yielded)!=SchedulerTaskViewItem.WaitingForNextSlice||
+                SchedulerTaskView.IdleMaintenanceStatus(yielded with {StartedAt=null})!="Wartet"||
+                SchedulerTaskView.IdleMaintenanceStatus(yielded with {State=SchedulerJobState.Running})!="Läuft")
+                throw new Exception("Task view must distinguish a yielded idle job from one that has not started.");
+            var db=new LocalDatabase(Path.Combine(dir,"alpha285-idle-view.db"));db.Initialize();
+            var view=new SchedulerTaskView(scheduler,db,false,false,false,false,false);
+            var pixelRow=view.Snapshot(Array.Empty<PCasa.App.AutomaticScanTask>(),false).Rows.Single(r=>r.Key=="pixels:backfill");
+            if(pixelRow.Status!=SchedulerTaskViewItem.WaitingForNextSlice||pixelRow.Progress!="1")
+                throw new Exception("Task projection lost the real yielded status or progress.");
+            peerRelease.TrySetResult();
             await Task.WhenAll(pixels,peer).WaitAsync(TimeSpan.FromSeconds(8));
             if(!order.SequenceEqual(new[]{"pixel1","peer","pixel2","pixel3"})||
                 scheduler.Snapshot().Count(x=>x.Key=="pixels:backfill")!=1||
                 scheduler.Snapshot().Single(x=>x.Key=="pixels:backfill").Processed!=3)
                 throw new Exception("Idle rotation lost rank fairness, progress or identity.");
         }
-        finally{release.TrySetResult();}
+        finally{release.TrySetResult();peerRelease.TrySetResult();}
     }
 
     private static async Task ExerciseFailedJobReleasesIdle(string dir)

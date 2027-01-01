@@ -1076,7 +1076,7 @@ public partial class MainWindow
             reviewing ? review?.CurrentPath ?? _backgroundActiveRootReviewPath ?? "–" : "–",
             reviewing ? UiLanguage.Format("{0:N0} geprüft", _backgroundLiveChecked)
                 : UiLanguage.T(_backgroundIdleStatus),
-            pausedReview ? "Angehalten" : reviewing ? "Läuft" : "Wartet",
+            pausedReview ? "Angehalten" : SchedulerTaskView.IdleMaintenanceStatus(review),
             (int)SchedulerPriority.Idle, long.MaxValue, CanStop: false));
 
         // A pending first import is not a watcher event. Its persistent

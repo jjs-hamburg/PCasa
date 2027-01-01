@@ -17,6 +17,7 @@ public sealed record SchedulerTaskViewItem(
 {
     // Internal state remains stable German tokens for actions and filters.
     // Only the visible cell is translated at the presentation boundary.
+    public const string WaitingForNextSlice = "Wartet auf nächsten Arbeitsabschnitt";
     public string LocalizedStatus => UiLanguage.T(Status);
     public string? WaitReason { get; init; }
 }
@@ -61,6 +62,11 @@ public sealed class SchedulerTaskView
         _canRetryFailed = canRetryFailed;
         _canDiscardFailed = canDiscardFailed;
     }
+
+    internal static string IdleMaintenanceStatus(SchedulerJobSnapshot? job)
+        => job?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested?"Läuft":
+            job is {State:SchedulerJobState.Queued,StartedAt:not null}
+                ?SchedulerTaskViewItem.WaitingForNextSlice:"Wartet";
 
     public SchedulerTaskViewResult Snapshot(
         IReadOnlyList<AutomaticScanTask> automaticScans, bool includeCompleted,
@@ -407,7 +413,7 @@ public sealed class SchedulerTaskView
                     if(rows.Any(r=>r.Key==job.Key))continue;
                     var pixels=job.Key=="pixels:backfill";
                     rows.Add(new SchedulerTaskViewItem(job.Key,"★ "+UiLanguage.T(pixels?"Pixel-Hashes":"Namensvorschläge aktualisieren"),
-                        "–",pixels?job.Processed.ToString("N0"):"–",job.State==SchedulerJobState.Queued?"Wartet":"Läuft",
+                        "–",pixels?job.Processed.ToString("N0"):"–",IdleMaintenanceStatus(job),
                         job.Error,(int)job.Priority,job.QueueOrder,false,false,false,false,job.WorkKind));
                 }
 
@@ -429,7 +435,7 @@ public sealed class SchedulerTaskView
                 var ordered = positioned.Where(row =>
                     row.Key != PCasaScheduler.ContinuousReviewKey).Concat(
                     positioned.Where(row => row.Key == PCasaScheduler.ContinuousReviewKey));
-                return new SchedulerTaskViewResult(ordered.Select(row=>row.Status=="Wartet"&&
+                return new SchedulerTaskViewResult(ordered.Select(row=>(row.Status is "Wartet" or SchedulerTaskViewItem.WaitingForNextSlice)&&
                     latest.TryGetValue(row.Key,out var job)&&job.State==SchedulerJobState.Queued
                     ?row with {WaitReason=LocalizedWaitReason(job.WaitReason)}:row).ToList(), failedGroups);
     }

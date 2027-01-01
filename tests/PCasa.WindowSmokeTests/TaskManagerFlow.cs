@@ -359,7 +359,8 @@ internal static class TaskManagerFlow
                     "Update folder", dir, "–", "Wartet", null, 0, 0,
                     true, true, false, false);
                 if (localized.LocalizedStatus != "Waiting" ||
-                    (localized with { Status = "Angehalten" }).LocalizedStatus != "Paused")
+                    (localized with { Status = "Angehalten" }).LocalizedStatus != "Paused" ||
+                    (localized with { Status = SchedulerTaskViewItem.WaitingForNextSlice }).LocalizedStatus != "Waiting for next work slice")
                     throw new Exception("Task status is mixed German/English.");
             }
             finally { UiLanguage.Current.Select("de"); }

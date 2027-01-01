@@ -198,7 +198,7 @@ public sealed class TaskManagerWindow : Window
         AddColumn("Verzeichnis", nameof(TaskRow.Directory),
             new DataGridLength(1, DataGridLengthUnitType.Star));
         AddColumn("Fortschritt", nameof(TaskRow.Progress), new DataGridLength(92));
-        AddColumn("Status", nameof(TaskRow.LocalizedStatus), new DataGridLength(92));
+        AddColumn("Status", nameof(TaskRow.LocalizedStatus), new DataGridLength(220));
         _list.SelectionChanged += (_, _) => UpdateActions();
         // Reordering changes the scheduler's persisted dispatch sequence,
         // never merely the DataGrid's visual sort order.
@@ -373,7 +373,7 @@ public sealed class TaskManagerWindow : Window
             VerticalAlignment.Center));
         textStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,
             TextTrimming.CharacterEllipsis));
-        if (property is nameof(TaskRow.Directory) or nameof(TaskRow.Progress))
+        if (property is nameof(TaskRow.Directory) or nameof(TaskRow.Progress) or nameof(TaskRow.LocalizedStatus))
             textStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(property)));
         column.ElementStyle = textStyle;
         _list.Columns.Add(column);
@@ -599,12 +599,12 @@ public sealed class TaskManagerWindow : Window
     }
     private bool CanStart(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
         (row is {Status:"Fehler" or "Wartet" or "Nicht erreichbar",Retryable:true}||
-        (row is {Status:"Wartet" or "Angehalten"}&&(_startAutomaticNow is not null||row.Durable)));
+        (row is {Status:"Wartet" or TaskRow.WaitingForNextSlice or "Angehalten"}&&(_startAutomaticNow is not null||row.Durable)));
     private bool CanResume(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
         row.Status=="Angehalten"&&(row.Durable||_resumePausedTask is not null||
         IsInitialImport(row.Key)&&_resumeAutomaticScan is not null);
     private bool CanPause(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
-        (row.Status is "Läuft" or "Wartet")&&(row.Durable||_scheduler.CanPauseSessionTask(row.Key)||
+        (row.Status is "Läuft" or "Wartet" or TaskRow.WaitingForNextSlice)&&(row.Durable||_scheduler.CanPauseSessionTask(row.Key)||
         _pauseInitialImport is not null&&(IsInitialImport(row.Key)||row.Key.StartsWith("automatic:",StringComparison.Ordinal)));
 
     private void ApplyFilters()
@@ -626,7 +626,7 @@ public sealed class TaskManagerWindow : Window
             : IsContinuousReview(row) || (row.Status switch
             {
                 "Läuft" or "Pause angefordert" => _running.IsChecked == true,
-                "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
+                "Wartet" or TaskRow.WaitingForNextSlice or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
                 "Fehler" => _failures.IsChecked==true&&!_failedRows.ContainsKey(row.Key),
                 _ => false
             })).ToArray();
@@ -694,7 +694,7 @@ public sealed class TaskManagerWindow : Window
                     (row.Key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal)?" · "+row.Progress:"")
                 : row.Status == "Läuft"
                     ? UiLanguage.T("Läuft; Änderungen der Reihenfolge werden am nächsten sicheren Übergabepunkt wirksam.")
-                    : row.Status=="Wartet"&&(row.WaitReason is {Length:>0}||IsContinuousReview(row))
+                    : (row.Status is "Wartet" or TaskRow.WaitingForNextSlice)&&(row.WaitReason is {Length:>0}||IsContinuousReview(row))
                         ? row.WaitReason??row.Progress : row.Directory;
         _detail.ToolTip = row is null ? null :
             _detail.Text + Environment.NewLine + row.Directory;

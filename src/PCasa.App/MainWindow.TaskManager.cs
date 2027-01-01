@@ -146,7 +146,7 @@ public partial class MainWindow
 
     private async Task<bool> StartTaskNowAsync(string key)
     {
-        if(key==FaceRegrouping.FollowUpKey)
+        if(key==FaceRegrouping.FollowUpKey||key=="pixels:backfill")
             return await Task.Run(()=>_scheduler.PromoteLiveTaskNow(key));
         if(key==PCasaScheduler.ContinuousReviewKey)
         {
