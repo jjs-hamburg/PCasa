@@ -100,15 +100,28 @@ public partial class MainWindow
             }
         var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag);
         var root=BuildFavoriteShortcutRoot(old,BindFavoriteProjection(tree,tree.Items.OfType<TreeViewItem>()));
-        int index=tree.Items.OfType<TreeViewItem>().FirstOrDefault()?.Tag is FolderTreeTag tag&&
-            IsConvertedVirtualFolderRoot(tag.FullPath)?1:0;
+        var rows=tree.Items.OfType<TreeViewItem>().Where(r=>r.Tag is not (FavoriteShortcutsRootTag or FolderSectionDividerTag)).ToList();
+        foreach(var divider in tree.Items.OfType<TreeViewItem>().Where(r=>r.Tag is FolderSectionDividerTag).ToArray())tree.Items.Remove(divider);
+        int index=FavoriteShortcutIndex(rows);
         if(old is not null&&(root is null||tree.Items.IndexOf(old)!=index))tree.Items.Remove(old);
         if(root is not null&&!tree.Items.Contains(root))tree.Items.Insert(index,root);
     }
 
+    private int FavoriteShortcutIndex(List<TreeViewItem> rows)
+    {
+        if(_appearance.VirtualFolderDisplayMode=="Bottom")
+        {
+            int root=rows.FindIndex(r=>r.Tag is VirtualFolderTag {Id:""});
+            return root>=0?root:rows.Count;
+        }
+        return rows.FirstOrDefault()?.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath)?1:0;
+    }
+
+    private static bool IsOverviewRoot(TreeViewItem row)
+        => row.Tag is FavoriteShortcutsRootTag or VirtualFolderTag {Id:""};
+
     private static bool IsSpecialTopFolder(TreeViewItem row)
-        => row.Tag is FavoriteShortcutsRootTag or VirtualFolderTag {Id:""} ||
-            row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath);
+        => IsOverviewRoot(row)||row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath);
 
     private TreeViewItem CreateFolderSectionDivider()
     {
@@ -122,22 +135,28 @@ public partial class MainWindow
             Template=new ControlTemplate(typeof(TreeViewItem)){VisualTree=line}};
     }
 
-    private void InsertFolderSectionDivider(List<TreeViewItem> rows,TreeViewItem? existing)
+    private void InsertFolderSectionDivider(List<TreeViewItem> rows,IEnumerable<TreeViewItem> existing)
     {
         rows.RemoveAll(r=>r.Tag is FolderSectionDividerTag);
-        int index=rows.TakeWhile(IsSpecialTopFolder).Count();
-        if(index>0&&index<rows.Count&&rows.Skip(index).Any(r=>r.Tag is FolderTreeTag))
-            rows.Insert(index,existing??CreateFolderSectionDivider());
+        var reusable=new Queue<TreeViewItem>(existing);
+        TreeViewItem Divider()=>reusable.Count>0?reusable.Dequeue():CreateFolderSectionDivider();
+        int top=rows.TakeWhile(IsSpecialTopFolder).Count();
+        int bottom=rows.Count-rows.AsEnumerable().Reverse().TakeWhile(IsOverviewRoot).Count();
+        if(top>=bottom)return;
+        if(top>0&&rows.Skip(top).Take(bottom-top).Any(r=>r.Tag is FolderTreeTag))
+        {rows.Insert(top,Divider());bottom++;}
+        if(bottom<rows.Count&&rows.Take(bottom).Any(r=>r.Tag is FolderTreeTag))
+            rows.Insert(bottom,Divider());
     }
 
     private void UpdateFolderSectionDivider(TreeView tree)
     {
-        var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(r=>r.Tag is FolderSectionDividerTag);
-        if(old is not null)tree.Items.Remove(old);
+        var old=tree.Items.OfType<TreeViewItem>().Where(r=>r.Tag is FolderSectionDividerTag).ToArray();
+        foreach(var divider in old)tree.Items.Remove(divider);
         var rows=tree.Items.OfType<TreeViewItem>().ToList();
         InsertFolderSectionDivider(rows,old);
-        var divider=rows.FirstOrDefault(r=>r.Tag is FolderSectionDividerTag);
-        if(divider is not null)tree.Items.Insert(rows.IndexOf(divider),divider);
+        foreach(var divider in rows.Where(r=>r.Tag is FolderSectionDividerTag))
+            tree.Items.Insert(rows.IndexOf(divider),divider);
     }
 
     private async Task NavigateFavoriteShortcutAsync(FavoriteShortcutTag shortcut,TreeView tree,TreeViewItem alias)

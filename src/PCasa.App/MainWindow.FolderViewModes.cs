@@ -297,8 +297,8 @@ public partial class MainWindow
             desired.Insert(0,convertedRoot);
         }
         var shortcuts=BuildFavoriteShortcutRoot(existing.FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag),BindFavoriteProjection(FlatFoldersTree,desired));
-        if(shortcuts is not null)desired.Insert(convertedChildren.Length>0?1:0,shortcuts);
-        InsertFolderSectionDivider(desired,existing.FirstOrDefault(row=>row.Tag is FolderSectionDividerTag));
+        if(shortcuts is not null)desired.Insert(FavoriteShortcutIndex(desired),shortcuts);
+        InsertFolderSectionDivider(desired,existing.Where(row=>row.Tag is FolderSectionDividerTag));
         if(existing.SequenceEqual(desired))return convertedChanged;
         var keep=desired.ToHashSet();
         var present=existing.ToHashSet();

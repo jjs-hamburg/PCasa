@@ -71,8 +71,8 @@ public partial class MainWindow
 
     private void PlaceVirtualRoot(TreeView tree,VirtualFolderRepository.Folder[]? folders=null)
     {
-        var divider=tree.Items.OfType<TreeViewItem>().FirstOrDefault(r=>r.Tag is FolderSectionDividerTag);
-        if(divider is not null)tree.Items.Remove(divider);
+        foreach(var divider in tree.Items.OfType<TreeViewItem>().Where(r=>r.Tag is FolderSectionDividerTag).ToArray())
+            tree.Items.Remove(divider);
         PlaceVirtualRootCore(tree,folders);
         var converted=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath));
         if(converted is not null&&tree.Items.IndexOf(converted)>0)
