@@ -405,9 +405,9 @@ internal static class FolderPathDisplayFlow
                             throw new Exception("Favorite binding changed with grouped mode.");
                         var all=model.Items.OfType<TreeViewItem>().ToArray();
                         var divider=all.Single(r=>r.Tag?.GetType().Name=="FolderSectionDividerTag");
-                        int d=Array.IndexOf(all,divider),physical=Array.IndexOf(all,placedPhysical),shortcut=Array.IndexOf(all,shortcutRoot);
+                        int d=Array.IndexOf(all,divider),physicalIndex=Array.IndexOf(all,placedPhysical),shortcut=Array.IndexOf(all,shortcutRoot);
                         if(divider.IsEnabled||divider.IsHitTestVisible||
-                            (display=="Bottom"?!(physical<d&&d<shortcut):!(shortcut<d&&d<physical)))
+                            (display=="Bottom"?!(physicalIndex<d&&d<shortcut):!(shortcut<d&&d<physicalIndex)))
                             throw new Exception("Special folder separator or favorite overview is on the wrong side of the physical tree.");
                     }
                 }
