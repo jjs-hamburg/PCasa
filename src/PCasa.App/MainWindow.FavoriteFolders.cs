@@ -451,7 +451,7 @@ public partial class MainWindow
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
         if(definition.Placement=="Custom"||_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+id))return; // appended once at its chosen virtual destination
-        var row=CreateVirtualFavoriteRow(id,Path.GetFileName(FavoriteRepository.TargetPath(tag.FullPath,definition.Suffix,definition.Placement)));
+        var row=CreateVirtualFavoriteRow(id,definition.DisplayName);
         if(definition.Placement=="Subdirectory"&&!ReferenceEquals(parent,FlatFoldersTree))physical.Items.Add(row);
         else parent.Items.Add(row);
     }
@@ -664,7 +664,7 @@ public partial class MainWindow
         {
             window._favoriteFolders=folders;
             if(window==this||!window._browseInitialized||window._shutdownStarted)continue;
-            if(window._virtualFavoriteFolder is long id&&!folders.ContainsKey(id))
+            if(window._virtualFavoriteFolder is long id&&folders.GetValueOrDefault(id)?.Mode!="Virtual")
                 window.ClearVirtualFavoriteScope();
             window.RefreshFolderTree(preserveGalleryAnchor:true);
             _=window.RefreshVirtualCountsAsync();

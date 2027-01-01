@@ -259,7 +259,7 @@ public partial class MainWindow
             desired.Add(item);
             if(_appearance.VirtualFoldersEnabled&&!GroupVirtualFolders&&_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+folder.Id)&&definition.Placement!="Custom")
             {
-                var favoriteName=Path.GetFileName(FavoriteRepository.TargetPath(folder.LocalPath,definition.Suffix,definition.Placement));
+                var favoriteName=definition.DisplayName;
                 desired.Add(VirtualRow(folder.Id,favoriteName,favoriteName));
             }
         }

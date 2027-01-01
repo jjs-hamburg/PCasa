@@ -161,8 +161,7 @@ public partial class MainWindow
             if(!groupById.TryGetValue(favorite.SourceId,out var rows))continue;
             var source=favorite.SourcePath??paths.GetValueOrDefault(favorite.SourceId);
             if(source is null)continue;
-            var name=favorite.CustomRoot is not null&&favorite.TargetPath is not null?Path.GetFileName(favorite.TargetPath):
-                Path.GetFileName(Path.TrimEndingDirectorySeparator(source))+favorite.Suffix;
+            var name=(favorite with {SourcePath=source}).DisplayName;
             var section=VirtualGalleryId("favorite:"+favorite.SourceId);
             var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
             virtualRuns.Add((displayMode=="Top"?0:displayMode=="Bottom"?groups.Length:Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),

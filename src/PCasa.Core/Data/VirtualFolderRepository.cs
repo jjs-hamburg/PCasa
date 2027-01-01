@@ -210,7 +210,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     {
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
-            SELECT f.suffix,f.target_path,p.local_path FROM favorite_folders f
+            SELECT f.suffix,f.target_path,p.local_path,f.placement,f.custom_root FROM favorite_folders f
             JOIN photo_folders p ON p.id=f.source_folder_id
             WHERE f.source_folder_id=$id AND f.mode='Virtual'
             """;
@@ -219,7 +219,10 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         using(var rd=cmd.ExecuteReader())
         {
             if(!rd.Read())throw new InvalidOperationException("Virtual favorite removed.");
-            name=rd.IsDBNull(1)?Path.GetFileName(Path.TrimEndingDirectorySeparator(rd.GetString(2)))+rd.GetString(0):Path.GetFileName(rd.GetString(1));
+            var definition=new FavoriteRepository.Folder(long.Parse(root[9..],System.Globalization.CultureInfo.InvariantCulture),
+                "Virtual",rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),false,
+                rd.IsDBNull(4)?rd.GetString(3):"Custom",rd.IsDBNull(4)?null:rd.GetString(4)){SourcePath=rd.GetString(2)};
+            name=definition.DisplayName;
         }
         Validate(name);
         cmd.CommandText="""
