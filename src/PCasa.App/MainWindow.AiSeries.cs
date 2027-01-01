@@ -261,7 +261,7 @@ public partial class MainWindow
         AiReviewChoice? decision=null;
         void Add(string title,ExternalEditDecision? choice,bool enabled=true,bool all=false)
         {
-            var button=new Button{Content=title,Margin=new Thickness(4),Padding=new Thickness(10,4,10,4),IsEnabled=enabled};
+            var button=new Button{Content=UiLanguage.T(title),Margin=new Thickness(4),Padding=new Thickness(10,4,10,4),IsEnabled=enabled};
             button.Click+=(_,_)=>{decision=choice is { } value?new AiReviewChoice(value,all):null;dialog.Close();};buttons.Children.Add(button);
         }
         Add("Speichern",ExternalEditDecision.Save,CanSaveAiOriginal(review));
@@ -276,7 +276,7 @@ public partial class MainWindow
         void AddPreview(int column,string caption,ImageSource bitmap)
         {
             var cell=new DockPanel{Margin=new Thickness(4)};
-            var label=new TextBlock{Text=caption,Margin=new Thickness(0,0,0,5)};
+            var label=new TextBlock{Text=UiLanguage.T(caption),Margin=new Thickness(0,0,0,5)};
             DockPanel.SetDock(label,Dock.Top);cell.Children.Add(label);
             cell.Children.Add(new Image{Source=bitmap,Stretch=Stretch.Uniform});
             Grid.SetColumn(cell,column);columns.Children.Add(cell);

@@ -23,7 +23,7 @@ public partial class MainWindow
         window.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         window.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var layout=new DockPanel{Margin=new Thickness(12)};
-        var instructions=new TextBlock{Text="Referenzbilder aus der Galerie hierher ziehen. Sie werden nicht bearbeitet.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,6)};
+        var instructions=new TextBlock{Text=UiLanguage.T("Referenzbilder aus der Galerie hierher ziehen. Sie werden nicht bearbeitet."),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,6)};
         DockPanel.SetDock(instructions,Dock.Top);layout.Children.Add(instructions);
         var bottom=new StackPanel();
         DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);
@@ -45,7 +45,7 @@ public partial class MainWindow
             try
             {
                 AiSeriesPlan.ValidateSelection(selection.Mode,selection.Request.Provider,selection.Request.Model,targets.Length,paths.Count);
-                execute.IsEnabled=true;status.Text=message??$"{paths.Count} Referenzbild(er)";
+                execute.IsEnabled=true;status.Text=message??UiLanguage.Format("{0} Referenzbild(er)",paths.Count);
             }
             catch(ArgumentException ex){execute.IsEnabled=false;status.Text=message??ex.Message;}
         }
@@ -55,8 +55,8 @@ public partial class MainWindow
             foreach(var file in files)
             {
                 var path=Path.GetFullPath(file);
-                if(targetPaths.Contains(path)){warning="Zielbilder dürfen nicht gleichzeitig Referenzbilder sein.";continue;}
-                if(!File.Exists(path)||VideoFormats.IsVideo(path)){warning="Bitte vorhandene Fotodateien auswählen.";continue;}
+                if(targetPaths.Contains(path)){warning=UiLanguage.T("Zielbilder dürfen nicht gleichzeitig Referenzbilder sein.");continue;}
+                if(!File.Exists(path)||VideoFormats.IsVideo(path)){warning=UiLanguage.T("Bitte vorhandene Fotodateien auswählen.");continue;}
                 if(!paths.Contains(path,StringComparer.OrdinalIgnoreCase))paths.Add(path);
             }
             Refresh(warning);
