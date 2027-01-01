@@ -68,6 +68,10 @@ internal static class AiDialogFlow
             dialogType.GetMethod("ToggleEditor",instance)!.Invoke(dialog,null);
             var edit=(TextBox)Read("_text")!;
             if(edit.IsReadOnly||edit.Text!="test"||((TextBox)Read("_description")!).Text!="Tooltip")throw new Exception("Selected prompt not editable.");
+            var editorPanel=(StackPanel)Read("_editor")!;
+            var modePanel=(StackPanel)Read("_modeControls")!;
+            if(editorPanel.Children.IndexOf(modePanel)>=editorPanel.Children.IndexOf(edit)||editorPanel.Parent is not DockPanel)
+                throw new Exception("Processing mode must be above the prompt, outside the scrolling library.");
             var layout=(Grid)dialog.Content;
             var footer=layout.Children.OfType<StackPanel>().Single(p=>Grid.GetRow(p)==1);
             var promptActions=footer.Children.OfType<WrapPanel>().Single(p=>p.Name=="PromptSaveButtons");

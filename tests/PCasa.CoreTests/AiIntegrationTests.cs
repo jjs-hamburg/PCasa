@@ -148,6 +148,9 @@ internal static class AiIntegrationTests
             !AiFileName.HasSuggestedSuffix(nextName,"NanoBanana","Aquarell")||
             !AiFileName.HasSuggestedSuffix("20261229_NanoBanana_Aquarell-Kopie-2.png","NanoBanana","Aquarell"))
             throw new Exception("AI collision names must use numbers, never -Kopie.");
+        var reserved=new HashSet<string>(StringComparer.OrdinalIgnoreCase){nextName};
+        if(Path.GetFileName(AiFileName.NextAvailable(occupied,reserved))!="20261229_NanoBanana_Aquarell-3.png")
+            throw new Exception("AI batch copy must not reuse a reserved name.");
         var count = 0;
         using var http = new HttpClient(new Transport(async request =>
         {

@@ -249,11 +249,11 @@ internal sealed class AiPromptWindow : Window
     }
     private void ToggleEditor()
     {
-        if(_editor.Visibility==Visibility.Visible){_editor.Visibility=Visibility.Collapsed;return;}
+        if(_editor.Visibility==Visibility.Visible){_editor.Visibility=Visibility.Collapsed;MinHeight=260;return;}
         if(!_draftOpen){_promptTitle.Text=_selected?.Title??"";_description.Text=_selected?.Description??"";_text.Text=_selected?.Text??"";_draftMode=_selected?.Mode??AiProcessingMode.Individual;}
         _modeControls.Children.Clear();
         AddModeFields(_modeControls,_draftMode,mode=>{_draftMode=mode;UpdateExecute();});
-        _draftOpen=true;_editor.Visibility=Visibility.Visible;_text.IsReadOnly=false;_text.Focus();UpdateExecute();
+        _draftOpen=true;_editor.Visibility=Visibility.Visible;MinHeight=Math.Min(490,MaxHeight);_text.IsReadOnly=false;_text.Focus();UpdateExecute();
     }
 
     private void RefreshGroups()
