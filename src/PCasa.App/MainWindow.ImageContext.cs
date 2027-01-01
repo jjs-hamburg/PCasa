@@ -146,46 +146,30 @@ public partial class MainWindow
         var orderedSelection = _displayedBrowseIndex
             .Where(item => thumbnailIds.Contains(item.ImageId))
             .Select(item => item.ImageId).ToArray();
-        if (orderedSelection.Length >= 2)
+        var editMenu=new MenuItem{Header=UiLanguage.T("Bearbeiten mit …")};
+        if(orderedSelection.Length>=2)
         {
-            var sourceNames = orderedSelection
-                .Select(CachedExternalEditorSource).ToArray();
-            if (sourceNames.All(path => path is not null))
-            {
-                var multiPrograms = _externalEditors.ForMultiple(
-                    sourceNames.Select(path => path!).ToArray());
-                if (multiPrograms.Count > 0)
+            var sourceNames=orderedSelection.Select(CachedExternalEditorSource).ToArray();
+            if(sourceNames.All(path=>path is not null))
+                foreach(var program in _externalEditors.ForMultiple(sourceNames.Select(path=>path!).ToArray()))
                 {
-                    var external = new MenuItem
-                    {
-                        Header = UiLanguage.T("Bearbeiten mit …")
-                    };
-                    foreach (var program in multiPrograms)
-                    {
-                        var chosen = program;
-                        var item = new MenuItem { Header = chosen.Name };
-                        item.Click += (_, _) =>
-                            _ = StartMultipleEditorAsync(orderedSelection, chosen);
-                        external.Items.Add(item);
-                    }
-                    menu.Items.Add(external);
+                    var chosen=program;
+                    var item=new MenuItem{Header=chosen.Name};
+                    item.Click+=(_,_)=>_=StartMultipleEditorAsync(orderedSelection,chosen);
+                    editMenu.Items.Add(item);
                 }
-            }
         }
-        else
+        else if(CachedExternalEditorSource(id) is string editorSource)
+            PopulateExternalEditorMenu(editMenu,id,editorSource);
+        if(AiEnabled()&&orderedSelection.Length>0&&
+            _displayedBrowseIndex.Where(item=>orderedSelection.Contains(item.ImageId)).All(item=>!VideoFormats.IsVideo(item.FileName)))
         {
-            var editorSource = CachedExternalEditorSource(id);
-            if (editorSource is not null &&
-                _externalEditors.ForFile(editorSource).Count > 0)
-            {
-                var external = new MenuItem
-                {
-                    Header = UiLanguage.T("Bearbeiten mit …")
-                };
-                PopulateExternalEditorMenu(external, id, editorSource);
-                menu.Items.Add(external);
-            }
+            if(editMenu.Items.Count>0)editMenu.Items.Add(new Separator());
+            var ai=new MenuItem{Header="KI",IsEnabled=!WorkspaceExternalActive(this)&&!ExternalOwnedByOtherWorkspace};
+            ai.Click+=(_,_)=>_=StartGalleryAiAsync(orderedSelection);
+            editMenu.Items.Add(ai);
         }
+        if(editMenu.Items.Count>0)menu.Items.Add(editMenu);
         AddDerivationContextMenu(menu,id); // The clicked image owns relationship navigation, even in a multiselection.
         var restore = new MenuItem { Header = UiLanguage.T("Bild wiederherstellen"),
             IsEnabled = false };

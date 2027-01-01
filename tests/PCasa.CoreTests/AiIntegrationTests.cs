@@ -42,8 +42,15 @@ internal static class AiIntegrationTests
         var personal=standard.AddGroup("Meine Prompts");
         var custom=standard.AddPrompt(personal.Id,"Eigener Prompt","Mein Text");
         int importedCount=AiStandardPrompts.ImportInto(standard);
-        if(importedCount!=35||standard.Groups.Count!=9||AiStandardPrompts.ImportInto(standard)!=0)
+        if(importedCount!=43||standard.Groups.Count!=10||AiStandardPrompts.ImportInto(standard)!=0)
             throw new Exception("Standard prompt import is not idempotent.");
+        var series=standard.Groups.Single(g=>g.Title=="Mehrfachverarbeitung");
+        if(series.Prompts.Count!=8||series.Prompts.Count(p=>p.Mode==AiProcessingMode.References)!=2||
+            series.Prompts.Count(p=>p.Mode==AiProcessingMode.Series)!=6)
+            throw new Exception("Series standard prompts missing modes.");
+        standard.RemoveGroup(series.Id);
+        if(AiStandardPrompts.ImportInto(standard)!=8||AiStandardPrompts.ImportInto(standard)!=0)
+            throw new Exception("Series library upgrade is not additive.");
         var fun=standard.Groups.Single(g=>g.Title=="Fun");
         if(fun.Prompts.Count!=14||fun.Prompts.Any(p=>string.IsNullOrWhiteSpace(p.Description)))
             throw new Exception("Incomplete Fun prompt collection.");
@@ -169,6 +176,36 @@ internal static class AiIntegrationTests
         await client.ExecuteAsync(new(AiProvider.OpenAI,"gpt-image-2.6-flare","edit",new(new byte[]{1,2,3},"image/png")),
             "test-key",null,default);
         if(count!=3)throw new Exception("OpenAI edit not sent once.");
+        var inputs=new AiImageInput[]{new([1],"image/png"),new([2],"image/png"),new([3],"image/jpeg")};
+        var reference=new AiImageInput([4],"image/png");
+        var multiTemplate=new AiImageRequest(AiProvider.OpenAI,"gpt-image-2.6-flare","series",null);
+        var multi=AiSeriesPlan.ForTarget(multiTemplate,AiProcessingMode.References,inputs,1,[reference]);
+        if(multi.Input!=inputs[1]||!multi.ContextImages!.SequenceEqual(new[]{inputs[0],inputs[2],reference}))
+            throw new Exception("Series target/context association lost.");
+        try{AiSeriesPlan.ValidateSelection(AiProcessingMode.Series,AiProvider.Gemini,"gemini-2.5-flash-image",4,0);throw new Exception("Series limit not enforced.");}
+        catch(ArgumentException){}
+        try{AiSeriesPlan.ValidateSelection(AiProcessingMode.References,AiProvider.OpenAI,"gpt-image-2.6-flare",1,0);throw new Exception("Missing reference accepted.");}
+        catch(ArgumentException){}
+        if(AiSeriesPlan.ForTarget(multiTemplate,AiProcessingMode.Individual,inputs,1,[]).ContextImages is not null)
+            throw new Exception("Individual mode sent unrelated targets.");
+        using var multiHttp=new HttpClient(new Transport(async request=>
+        {
+            using var json=System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            if(request.RequestUri!.Host=="api.openai.com")
+            {
+                var sent=json.RootElement.GetProperty("images").EnumerateArray().Select(i=>i.GetProperty("image_url").GetString()).ToArray();
+                if(!sent.SequenceEqual(new[]{"data:image/png;base64,Ag==","data:image/png;base64,AQ==","data:image/jpeg;base64,Aw==","data:image/png;base64,BA=="}))
+                    throw new Exception("OpenAI sent wrong image order.");
+                return Reply("""{"data":[{"b64_json":"AQID"}]}""");
+            }
+            var parts=json.RootElement.GetProperty("contents")[0].GetProperty("parts");
+            if(parts.GetArrayLength()!=5||parts[1].GetProperty("inlineData").GetProperty("data").GetString()!="Ag==")
+                throw new Exception("Gemini sent wrong target/context order.");
+            return Reply("""{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}""");
+        }));
+        var multiClient=new AiImageClient(multiHttp);
+        await multiClient.ExecuteAsync(multi,"test-key",null,default);
+        await multiClient.ExecuteAsync(multi with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"},"test-key",null,default);
         var attempts = 0;
         using var failedHttp = new HttpClient(new Transport(_ =>
         {

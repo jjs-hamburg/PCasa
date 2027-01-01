@@ -802,6 +802,31 @@ public partial class MainWindow
         if(review.Ai is null)ResumeSchedulerAfterExternalEdit();
     }
 
+    // Shared admission for the viewer and gallery AI review. A journaled
+    // decision owns a verified private copy and never depends on preview files.
+    private async Task<Task> ClaimAndAdmitExternalResultAsync(ExternalCommitRecipe request,string saveKey,bool independent)
+    {
+        var claimed=await Task.Run(()=>independent?ExternalEditTransaction.ClaimIndependentResult(
+            request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey):ExternalEditTransaction.ClaimAcceptedResult(
+            request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey));
+        var claimedInfo=new FileInfo(claimed.BackupPath);
+        request=request with {Snapshot=claimed,ResultPath=claimed.BackupPath,
+            ResultSize=claimedInfo.Length,ResultWriteUtc=claimedInfo.LastWriteTimeUtc,
+            StagedPath=request.StagedPath is null?null:claimed.BackupPath,IndependentWorkspace=true};
+        try
+        {
+            return await _scheduler.AdmitDurableRecipeAsync(saveKey,ExternalCommitType,
+                System.Text.Json.JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
+        }
+        catch
+        {
+            var journal=DurablePackageJournal.OpenExisting(_database);
+            if(!journal.Pending().Any(row=>row.Key==saveKey)&&journal.CompletedPayload(saveKey) is null)
+                await Task.Run(()=>ExternalEditTransaction.CleanupAcceptedResult(claimed));
+            throw;
+        }
+    }
+
     private async Task<bool> CompleteExternalReviewAsync(
         ExternalEditDecision decision, bool returnToGalleryAfterCancel = false)
     {
@@ -936,7 +961,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                         if(decision==ExternalEditDecision.SaveCopy)
                         {
                             var plan=await ChooseSaveTargetsAsync([target],
-                                [review.Snapshot.OriginalPath],
+                                new[]{review.Snapshot.OriginalPath}.Concat(ai.Selection.ReferencePaths??[]).ToArray(),
                                 nextCopyName:AiFileName.NextAvailable);
                             if(plan is null)return false; // keep the current result for a new decision
                             copyTarget=plan.Single();
@@ -994,26 +1019,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                     }
                     // Persist the confirmed destination and overwrite fingerprint
                     // before claiming the result. A cancelled conflict keeps the review.
-                    var claimed=await Task.Run(()=>review.Ai is not null?ExternalEditTransaction.ClaimIndependentResult(
-                        request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey):ExternalEditTransaction.ClaimAcceptedResult(
-                        request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey));
-                    var claimedInfo=new FileInfo(claimed.BackupPath);
-                    request=request with {Snapshot=claimed,ResultPath=claimed.BackupPath,
-                        ResultSize=claimedInfo.Length,ResultWriteUtc=claimedInfo.LastWriteTimeUtc,
-                        StagedPath=request.StagedPath is null?null:claimed.BackupPath,IndependentWorkspace=true};
-                    Task accepted;
-                    try
-                    {
-                        accepted=await _scheduler.AdmitDurableRecipeAsync(saveKey,
-                            ExternalCommitType,System.Text.Json.JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
-                    }
-                    catch
-                    {
-                        var journal=DurablePackageJournal.OpenExisting(_database);
-                        if(!journal.Pending().Any(row=>row.Key==saveKey)&&journal.CompletedPayload(saveKey) is null)
-                            await Task.Run(()=>ExternalEditTransaction.CleanupAcceptedResult(claimed));
-                        throw;
-                    }
+                    Task accepted=await ClaimAndAdmitExternalResultAsync(request,saveKey,review.Ai is not null);
                     review.SaveAccepted=true;
                     ownsPendingImage=ExternalSaveBlocksImage(decision,review.ImageId,review.ImageId)&&_pendingEditImageIds.Add(review.ImageId);
                     // The journal now owns a verified private copy. Release

@@ -43,9 +43,13 @@ internal static class FolderPathDisplayFlow
         var loadCursor=cursorType.GetMethod("LoadRequired",BindingFlags.Static|BindingFlags.NonPublic)!;
         foreach(var name in new[]{"copy","move","none"})
         {
-            using var cursor=(System.Windows.Input.Cursor?)loadCursor.Invoke(null,new object[]{name});
-            if(cursor is null)throw new Exception("Missing or invalid folder drag feedback cursor: "+name);
+            using var cursor=(System.Runtime.InteropServices.SafeHandle?)loadCursor.Invoke(null,new object[]{name});
+            if(cursor is null||cursor.IsInvalid)throw new Exception("Missing or invalid folder drag feedback cursor: "+name);
         }
+        var kind=cursorType.GetMethod("CursorKind",BindingFlags.Static|BindingFlags.NonPublic)!;
+        foreach(var (effect,expected) in new[]{(DragDropEffects.None,"none"),(DragDropEffects.Copy,"copy"),
+            (DragDropEffects.Move,"move"),(DragDropEffects.Copy|DragDropEffects.Scroll,"copy")})
+            if(!Equals(kind.Invoke(null,new object[]{effect}),expected))throw new Exception("Incorrect native drag feedback effect.");
         var convertedRoot=(string)typeof(MainWindow).GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
         var hierarchy=typeof(MainWindow).GetMethod("GetFolderPathHierarchy",BindingFlags.Static|BindingFlags.NonPublic)!;
         var projected=(IReadOnlyList<(string DisplayName,string FullPath)>)hierarchy.Invoke(null,new object[]{Path.Combine(convertedRoot,"Album","Child")})!;

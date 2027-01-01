@@ -75,6 +75,21 @@ public partial class MainWindow
                 !_pendingEditImageIds.Contains(current.Id)&&!_cropSavePending;
     }
 
+    private static (ExternalEditSnapshot Snapshot,AiImageInput Input) PrepareAiSource(string original,Guid workId,CancellationToken token)
+    {
+        if(VideoFormats.IsVideo(original))throw new InvalidOperationException("KI-Bildbearbeitung unterstützt keine Videos.");
+        var info=new FileInfo(original);
+        string hash;
+        using(SourceFileLocks.Enter(original,token))
+        {
+            hash=WriteHash(original);info.Refresh();
+        }
+        var input=PhotoExport.ReadAiInput(original,token);
+        using(SourceFileLocks.Enter(original,token))
+            if(WriteHash(original)!=hash)throw new IOException("Ausgangsbild wurde während der Vorbereitung verändert.");
+        return (new ExternalEditSnapshot(workId,original,"",hash,info.Length,info.LastWriteTimeUtc,DateTime.UtcNow,[]),input);
+    }
+
     private async Task StartAiAsync(long imageId)
     {
         if (ExternalOwnedByOtherWorkspace) return;
@@ -133,27 +148,18 @@ public partial class MainWindow
             {
                 // Capture an immutable input under the same source lock as
                 // other image readers. The result is never written to source.
-                var info=new FileInfo(original);
-                string originalHash="";
                 if(!selected.Generated)
                 {
-                    if(VideoFormats.IsVideo(original))throw new InvalidOperationException("KI-Bildbearbeitung unterstützt keine Videos.");
                     Phase("Bild wird vorbereitet …");
-                    // Existing portable orientation-aware image exporter,
-                    // with private metadata removed before the API receives it.
-                    using(SourceFileLocks.Enter(original,token))
-                    {
-                        originalHash=WriteHash(original);
-                        info.Refresh();
-                    }
-                    var input=PhotoExport.ReadAiInput(original,token);
-                    using(SourceFileLocks.Enter(original,token))
-                        if(WriteHash(original)!=originalHash)throw new IOException("Ausgangsbild wurde während der Vorbereitung verändert.");
-                    request=request with {Input=input};
+                    var prepared=PrepareAiSource(original,workId,token);
+                    snapshot=prepared.Snapshot;
+                    var paths=selected.ReferencePaths??[];
+                    if(paths.Contains(Path.GetFullPath(original),StringComparer.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Das Zielbild darf kein Referenzbild sein.");
+                    var refs=paths.Select(path=>PrepareAiSource(path,Guid.NewGuid(),token).Input).ToArray();
+                    request=AiSeriesPlan.ForTarget(request,selected.Mode,[prepared.Input],0,refs);
                 }
-                snapshot=new ExternalEditSnapshot(workId,original,"",originalHash,
-                    selected.Generated?0:info.Length,selected.Generated?DateTime.UtcNow:info.LastWriteTimeUtc,
-                    DateTime.UtcNow,[]){GeneratedImage=selected.Generated};
+                else snapshot=new ExternalEditSnapshot(workId,original,"","",0,DateTime.UtcNow,DateTime.UtcNow,[]){GeneratedImage=true};
                 token.ThrowIfCancellationRequested();
                 var updates=new InlineAiProgress(phase=>Phase(phase switch
                 {

@@ -1,47 +1,66 @@
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Input;
+using Microsoft.Win32.SafeHandles;
 
 namespace PCasa.App.Services;
 
-// Presentation only. In particular, the cursor must never change the
-// negotiated OLE effect or force materialization of the shell data object.
+// Presentation only. Never change OLE's negotiated drop effect or force
+// materialization of deferred shell data. Native SetCursor works even when
+// the mouse is over Explorer and has no WPF mouse input provider.
 internal static class VirtualFolderDragFeedback
 {
-    private static readonly Lazy<Cursor?> Copy=new(()=>Load("copy"));
-    private static readonly Lazy<Cursor?> Move=new(()=>Load("move"));
-    private static readonly Lazy<Cursor?> None=new(()=>Load("none"));
+    private static readonly Lazy<NativeCursor?> Copy=new(()=>Load("copy"));
+    private static readonly Lazy<NativeCursor?> Move=new(()=>Load("move"));
+    private static readonly Lazy<NativeCursor?> None=new(()=>Load("none"));
 
-    private static Cursor? Load(string name)
+    private sealed class NativeCursor : SafeHandleZeroOrMinusOneIsInvalid
     {
+        public NativeCursor(IntPtr cursor):base(true)=>SetHandle(cursor);
+        protected override bool ReleaseHandle()=>DestroyCursor(handle);
+    }
+
+    private static NativeCursor? Load(string name)
+    {
+        try{return LoadRequired(name);}
+        catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.DragCursor",ex);return null;}
+    }
+
+    private static NativeCursor LoadRequired(string name)
+    {
+        var uri=new Uri($"pack://application:,,,/PCasa.App;component/Assets/VirtualFolderDrag-{name}.cur",UriKind.Absolute);
+        var resource=Application.GetResourceStream(uri)
+            ??throw new IOException($"Missing folder drag cursor resource: {uri}");
+        // Windows expects a cursor file; the lifetime of the loaded cursor
+        // does not depend on the temporary file. No user files are accessed.
+        var file=Path.Combine(Path.GetTempPath(),"pcasa-cursor-"+Guid.NewGuid().ToString("N")+".cur");
         try
         {
-            return LoadRequired(name);
+            using(var stream=resource.Stream)
+            using(var destination=File.Create(file))stream.CopyTo(destination);
+            var handle=LoadCursorFromFile(file);
+            if(handle==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return new NativeCursor(handle);
         }
-        catch(Exception ex)
-        {
-            PCasaDiagnostics.Write("VirtualFolder.DragCursor",ex);
-            return null;
-        }
+        finally{File.Delete(file);}
     }
 
-    // Resolve against the assembly that owns the resource, not the
-    // entry executable (which can also be the WPF acceptance test host).
-    private static Cursor LoadRequired(string name)
-    {
-        var uri=new Uri($"pack://application:,,,/PCasa.App;component/Assets/VirtualFolderDrag-{name}.cur",
-            UriKind.Absolute);
-        var resource=Application.GetResourceStream(uri)
-            ?? throw new System.IO.IOException($"Missing folder drag cursor resource: {uri}");
-        using var stream=resource.Stream;
-        return new Cursor(stream);
-    }
+    internal static string CursorKind(DragDropEffects effects)=>
+        (effects&DragDropEffects.Move)!=0?"move":(effects&DragDropEffects.Copy)!=0?"copy":"none";
 
     internal static void Show(object sender,GiveFeedbackEventArgs e)
     {
-        var cursor=(e.Effects&DragDropEffects.Move)!=0?Move.Value:
-            (e.Effects&DragDropEffects.Copy)!=0?Copy.Value:None.Value;
-        e.UseDefaultCursors=cursor is null;
-        if(cursor is not null)Mouse.SetCursor(cursor);
+        var cursor=CursorKind(e.Effects) switch {"move"=>Move.Value,"copy"=>Copy.Value,_=>None.Value};
+        e.UseDefaultCursors=cursor is null||cursor.IsInvalid;
+        if(!e.UseDefaultCursors)SetCursor(cursor!.DangerousGetHandle());
         e.Handled=true;
     }
+
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="LoadCursorFromFileW")]
+    private static extern IntPtr LoadCursorFromFile(string file);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr cursor);
+    [DllImport("user32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyCursor(IntPtr cursor);
 }
