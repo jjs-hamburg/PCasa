@@ -23,7 +23,7 @@ jobs:
       - name: Parse PowerShell setup and audit scripts before expensive tests
         shell: pwsh
         run: |
-          foreach ($script in @('.github/scripts/audit-published-licenses.ps1','tools/Install-PCasaFaceRuntime.ps1','tools/Package-PCasaFaceRuntime.ps1','tools/Test-PCasaFacePayload.ps1')) {
+          foreach ($script in @('.github/scripts/audit-published-licenses.ps1','tools/Install-PCasaFaceRuntime.ps1','tools/Package-PCasaFaceRuntime.ps1','tools/Test-PCasaFacePayload.ps1','tools/Invoke-PCasaNativeFaceTests.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors) | Out-Null
@@ -83,19 +83,4 @@ jobs:
           "PCASA_FACE_MODEL_TEST_DIR=$destination" >> $env:GITHUB_ENV
       - name: Execute real Intel models through the C ABI
         shell: pwsh
-        run: |
-          if ($IsWindows) {
-            Get-CimInstance Win32_Processor | Select-Object Name, Manufacturer, NumberOfLogicalProcessors | Format-List
-            # windows-2025 hosted VMs can advertise AMX with no usable tile
-            # palette (actions/runner-images#14483, oneDNN#5689).
-            # Cap only the hosted test process, not PCasa or its installer.
-            # All three real models and output/module checks still run.
-            $env:ONEDNN_MAX_CPU_ISA = 'AVX512_CORE'
-            $env:DNNL_MAX_CPU_ISA = 'AVX512_CORE'
-            $env:ONEDNN_VERBOSE = '1'
-            Write-Host "Windows native CI: oneDNN ISA ceiling AVX512_CORE (no AMX)."
-          }
-          dotnet build tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release
-          if ($LASTEXITCODE -ne 0) { throw 'Native face test build failed' }
-          dotnet tests/PCasa.CoreTests/bin/Release/net10.0/PCasa.CoreTests.dll --native-face
-          if ($LASTEXITCODE -ne 0) { throw "Native face test exit code $LASTEXITCODE" }
+        run: ./tools/Invoke-PCasaNativeFaceTests.ps1

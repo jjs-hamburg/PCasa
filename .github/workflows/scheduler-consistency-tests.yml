@@ -357,11 +357,11 @@ jobs:
             Write-Host "PASS: setup $mode preserves $($sourceFiles.Count) publish files byte-for-byte"
             # The actual installed directories must execute all three models,
             # with no manual post-install action or ambient runtime search.
-            $env:PCASA_FACE_RUNTIME_TEST_DIR = Join-Path $target 'face-runtime'
-            $env:PCASA_FACE_MODEL_TEST_DIR = Join-Path $target 'face-models'
-            dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face
-            if ($LASTEXITCODE -ne 0) { throw "Installed native face inference failed: $mode" }
-            Remove-Item Env:PCASA_FACE_RUNTIME_TEST_DIR,Env:PCASA_FACE_MODEL_TEST_DIR
+            try {
+              & ./tools/Invoke-PCasaNativeFaceTests.ps1 -RuntimeDirectory (Join-Path $target 'face-runtime') -ModelDirectory (Join-Path $target 'face-models')
+            } catch {
+              throw "Installed native face inference failed: $mode ($($_.Exception.Message))"
+            }
             if (Test-Path (Join-Path $target 'face-setup')) { throw 'Legacy manual face setup still installed' }
             $marker = Test-Path (Join-Path $target "PCasa.all-users")
             if ($marker -ne ($mode -eq "ALLUSERS")) {
