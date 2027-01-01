@@ -2303,6 +2303,30 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
+    // A cooperative boundary in an idle maintenance job. Retain the same
+    // WorkItem, completion and progress; only rotate its idle rank when a
+    // runnable peer is waiting. The existing yield settlement requeues it.
+    public void YieldToIdlePeer(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            var item = _currentPackage.Value;
+            if (item is null || item.Parent is not null || item.Priority != SchedulerPriority.Idle ||
+                item.DurableJob || item.YieldSource is null || !_runningWork.Contains(item)) return;
+            var peers = _pending.Where(p => p.Parent is null && p.Priority == SchedulerPriority.Idle &&
+                IsCatalogMutation(p) && IsQueuedRunnableUnsafe(p)).ToArray();
+            if (peers.Length == 0) return;
+            var last = peers.Max(p => p.QueueOrder);
+            // Ordinary idle jobs use monotonically increasing rank. Do not
+            // change manual ranks or persisted durable queue assignments.
+            item.QueueOrder = Math.Max(item.QueueOrder, last == long.MaxValue ? last : last + 1);
+            item.YieldRequested = true;
+            SetStateUnsafe(item, SchedulerJobState.YieldRequested);
+        }
+        throw new OperationCanceledException(token);
+    }
+
     public Task EnqueueAsync(string key, SchedulerPriority priority,
         Func<CancellationToken, Task> operation,
         Func<bool>? isCurrent = null,
@@ -2408,7 +2432,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     // One global ordering rule for Taskmanager moves, default priorities,
     // manual LIFO and cross-lane admission. QueueOrder is assigned once at
-    // registration and updated only by an explicit user reorder.
+    // registration and updated by user reorder or cooperative idle rotation.
     private static bool Precedes(WorkItem first, WorkItem second)
     {
         var a = RankOwner(first);

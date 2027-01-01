@@ -330,10 +330,10 @@ public partial class MainWindow
                     while(regrouping.FollowUpPending())
                     {
                         Check();
-                        if(regrouping.Needed())regrouping.Replay(token,checkYield:Check);
+                        if(regrouping.Needed()){regrouping.Replay(token,checkYield:Check);_scheduler.YieldToIdlePeer(token);}
                         while(regrouping.SuggestionsNeeded())
                         {
-                            Check();regrouping.SuggestBatch(token);
+                            Check();regrouping.SuggestBatch(token);_scheduler.YieldToIdlePeer(token);
                         }
                         Check();
                         if(regrouping.TryCompleteFollowUp(token))break;

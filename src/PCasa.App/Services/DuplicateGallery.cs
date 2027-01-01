@@ -309,9 +309,8 @@ internal sealed class DuplicateGallery
     }
 
     internal void Backfill(LocalDatabase database,SourceAvailabilityGate availability,CancellationToken token,
-        Action<int> progress)
+        Action<int> progress,ref long after,ref int done,Action checkpoint)
     {
-        long after=0;int done=0;
         while(true)
         {
             token.ThrowIfCancellationRequested();
@@ -343,6 +342,7 @@ internal sealed class DuplicateGallery
                     {}
                 }
                 after=source.Id;progress(++done);
+                checkpoint();
             }
         }
     }

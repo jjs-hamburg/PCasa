@@ -401,12 +401,13 @@ public sealed class SchedulerTaskView
                         (int)job.Priority,job.QueueOrder,true,job.State==SchedulerJobState.Queued,false,true,job.WorkKind));
                 }
 
-                foreach(var job in latest.Values.Where(j=>j.Key==FaceRegrouping.FollowUpKey&&
+                foreach(var job in latest.Values.Where(j=>(j.Key==FaceRegrouping.FollowUpKey||j.Key=="pixels:backfill")&&
                     j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested))
                 {
                     if(rows.Any(r=>r.Key==job.Key))continue;
-                    rows.Add(new SchedulerTaskViewItem(job.Key,"★ "+UiLanguage.T("Namensvorschläge aktualisieren"),
-                        "–","–",job.State==SchedulerJobState.Queued?"Wartet":"Läuft",
+                    var pixels=job.Key=="pixels:backfill";
+                    rows.Add(new SchedulerTaskViewItem(job.Key,"★ "+UiLanguage.T(pixels?"Pixel-Hashes":"Namensvorschläge aktualisieren"),
+                        "–",pixels?job.Processed.ToString("N0"):"–",job.State==SchedulerJobState.Queued?"Wartet":"Läuft",
                         job.Error,(int)job.Priority,job.QueueOrder,false,false,false,false,job.WorkKind));
                 }
 

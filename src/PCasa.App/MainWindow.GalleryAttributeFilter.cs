@@ -21,12 +21,22 @@ public partial class MainWindow
     {
         if (!IsWorkspaceHost) { _workspaceHost.StartPixelHashBackfill(); return; }
         const string key="pixels:backfill";
+        long after=0;int done=0;
         try
         {
             await _scheduler.EnqueueAsync(key,SchedulerPriority.Idle,token=>
             {
+                long started=Environment.TickCount64;
                 _duplicateGallery.Backfill(_database,_scheduler.SourceAvailability,token,
-                    done=>{if(done%64==0)_scheduler.ReportProgress(key,"Pixel-Hashes",done,0);});
+                    checkedCount=>{if(checkedCount%16==0)_scheduler.ReportProgress(key,"Pixel-Hashes",checkedCount,0);},
+                    ref after,ref done,()=>
+                    {
+                        if(done%16!=0&&Environment.TickCount64-started<2000)return;
+                        _scheduler.ReportProgress(key,"Pixel-Hashes",done,0);
+                        _scheduler.YieldToIdlePeer(token);
+                        started=Environment.TickCount64;
+                    });
+                _scheduler.ReportProgress(key,"Pixel-Hashes",done,0);
                 return Task.CompletedTask;
             });
         }

@@ -29,6 +29,7 @@ internal static class DurablePauseFlow
             ExerciseNewImportPreemptsOlderManualScan(dir).GetAwaiter().GetResult();
             ExerciseAcceptedRecipeReservesRank(dir).GetAwaiter().GetResult();
             ExerciseFailedJobReleasesIdle(dir).GetAwaiter().GetResult();
+            ExerciseIdleRotation().GetAwaiter().GetResult();
             Console.WriteLine("DURABLE / AUTOMATIC PAUSE, RESUME, PRIORITY PASS");
             return 0;
         }
@@ -41,6 +42,37 @@ internal static class DurablePauseFlow
         {
             try { Directory.Delete(dir, true); } catch (IOException) { }
         }
+    }
+
+    private static async Task ExerciseIdleRotation()
+    {
+        await using var scheduler=new PCasaScheduler();
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order=new List<string>();int cursor=0;
+        var pixels=scheduler.EnqueueAsync("pixels:backfill",SchedulerPriority.Idle,async token=>
+        {
+            if(cursor==0){entered.TrySetResult();await release.Task;}
+            while(cursor<3)
+            {
+                order.Add("pixel"+ ++cursor);
+                scheduler.ReportProgress("pixels:backfill","Pixel-Hashes",cursor,0);
+                if(cursor<3)scheduler.YieldToIdlePeer(token);
+            }
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            var peer=scheduler.EnqueueAsync("test:idle-peer",SchedulerPriority.Idle,_=>
+            {order.Add("peer");return Task.CompletedTask;});
+            release.TrySetResult();
+            await Task.WhenAll(pixels,peer).WaitAsync(TimeSpan.FromSeconds(8));
+            if(!order.SequenceEqual(new[]{"pixel1","peer","pixel2","pixel3"})||
+                scheduler.Snapshot().Count(x=>x.Key=="pixels:backfill")!=1||
+                scheduler.Snapshot().Single(x=>x.Key=="pixels:backfill").Processed!=3)
+                throw new Exception("Idle rotation lost rank fairness, progress or identity.");
+        }
+        finally{release.TrySetResult();}
     }
 
     private static async Task ExerciseFailedJobReleasesIdle(string dir)
