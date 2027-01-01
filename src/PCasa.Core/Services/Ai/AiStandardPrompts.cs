@@ -71,11 +71,11 @@ public static class AiStandardPrompts
         return library;
     }
 
-    public static int ImportInto(AiPromptLibrary library)
+    public static int ImportInto(AiPromptLibrary library,bool seriesOnly=false)
     {
         library.Validate();
         int added=0;
-        foreach(var supplied in Create().Groups)
+        foreach(var supplied in Create().Groups.Where(g=>!seriesOnly||g.Id==Id(9)))
         {
             var group=library.AllGroups().FirstOrDefault(g=>g.Id==supplied.Id);
             var missing=supplied.Prompts.Where(p=>!library.AllGroups().SelectMany(g=>g.Prompts)

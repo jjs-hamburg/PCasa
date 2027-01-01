@@ -256,7 +256,7 @@ internal sealed class AiPromptWindow : Window
     }
     private static void AddModeFields(Panel panel,AiProcessingMode mode,Action<AiProcessingMode> set)
     {
-        var row=Row(panel,"Verarbeitung");
+        var row=Row(panel,"Modus");
         Radio(row,"processing","Einzeln",mode==AiProcessingMode.Individual,()=>set(AiProcessingMode.Individual));
         Radio(row,"processing","Gemeinsam",mode==AiProcessingMode.Series,()=>set(AiProcessingMode.Series));
         Radio(row,"processing","Mit Referenzen",mode==AiProcessingMode.References,()=>set(AiProcessingMode.References));
@@ -500,19 +500,33 @@ internal sealed class AiPromptWindow : Window
         var marker=AiSettings.LibraryPath+".standard-offered";
         try
         {
-            if(File.Exists(marker))return;
+            var seriesMarker=AiSettings.LibraryPath+".series-offered";
+            if(File.Exists(marker))
+            {
+                if(File.Exists(seriesMarker))return;
+                // Existing prompt libraries keep their changes and deletions.
+                // Offer just the eight new templates once; the normal import
+                // action remains available to restore any user-deleted entry.
+                var supplied=AiStandardPrompts.Create().Groups.Single(g=>g.Title=="Mehrfachverarbeitung");
+                if(supplied.Prompts.Any(p=>!_library.AllGroups().SelectMany(g=>g.Prompts).Any(existing=>existing.Id==p.Id))&&
+                    Confirm("Neue Standard-Prompts für die Mehrbildverarbeitung importieren? Eigene Prompts bleiben unverändert.")&&
+                    !ImportStandardPrompts(seriesOnly:true))return;
+                File.WriteAllText(seriesMarker,"1");
+                return;
+            }
             if(Confirm(UiLanguage.T("Möchten Sie die mitgelieferten Standard-Prompts importieren? Eigene Prompts bleiben unverändert."))&&!ImportStandardPrompts())return;
             Directory.CreateDirectory(AiSettings.Profile);
             File.WriteAllText(marker,"1");
+            File.WriteAllText(seriesMarker,"1");
         }
         catch(Exception ex){_status.Text=ex.Message;}
     }
 
-    private bool ImportStandardPrompts()
+    private bool ImportStandardPrompts(bool seriesOnly=false)
     {
         try
         {
-            var added=AiStandardPrompts.ImportInto(_library);
+            var added=AiStandardPrompts.ImportInto(_library,seriesOnly);
             _library.Save(AiSettings.LibraryPath);
             foreach(var group in _library.AllGroups())_expanded.Add(group.Id);
             RefreshGroups();

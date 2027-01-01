@@ -49,7 +49,7 @@ internal static class AiIntegrationTests
             series.Prompts.Count(p=>p.Mode==AiProcessingMode.Series)!=6)
             throw new Exception("Series standard prompts missing modes.");
         standard.RemoveGroup(series.Id);
-        if(AiStandardPrompts.ImportInto(standard)!=8||AiStandardPrompts.ImportInto(standard)!=0)
+        if(AiStandardPrompts.ImportInto(standard,seriesOnly:true)!=8||AiStandardPrompts.ImportInto(standard)!=0)
             throw new Exception("Series library upgrade is not additive.");
         var fun=standard.Groups.Single(g=>g.Title=="Fun");
         if(fun.Prompts.Count!=14||fun.Prompts.Any(p=>string.IsNullOrWhiteSpace(p.Description)))
@@ -78,7 +78,11 @@ internal static class AiIntegrationTests
         // Old exported libraries may contain an obsolete provider hint.
         // It must neither constrain the prompt nor survive a new export.
         var oldJson=File.ReadAllText(path).Replace("\"Favorite\": true","\"PreferredProvider\": 1, \"Favorite\": true");
-        var oldLibrary=AiPromptLibrary.Parse(oldJson);
+        var oldNode=System.Text.Json.Nodes.JsonNode.Parse(oldJson)!;
+        oldNode["Groups"]![0]!["Groups"]![0]!["Prompts"]![0]!.AsObject().Remove("Mode");
+        var oldLibrary=AiPromptLibrary.Parse(oldNode.ToJsonString());
+        if(oldLibrary.FindPrompt(prompt.Id).Mode!=AiProcessingMode.Individual)
+            throw new Exception("Legacy prompt did not default to individual mode.");
         if(!oldLibrary.FindPrompt(prompt.Id).Favorite||
             System.Text.Json.JsonSerializer.Serialize(oldLibrary).Contains("PreferredProvider"))
             throw new Exception("Legacy prompt provider hint was not discarded safely.");
@@ -206,6 +210,10 @@ internal static class AiIntegrationTests
         var multiClient=new AiImageClient(multiHttp);
         await multiClient.ExecuteAsync(multi,"test-key",null,default);
         await multiClient.ExecuteAsync(multi with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"},"test-key",null,default);
+        using var ambiguousHttp=new HttpClient(new Transport(_=>Task.FromResult(Reply(
+            """{"data":[{"b64_json":"AQID"},{"b64_json":"AQID"}]}"""))));
+        try{await new AiImageClient(ambiguousHttp).ExecuteAsync(multi,"test-key",null,default);throw new Exception("Ambiguous outputs accepted.");}
+        catch(InvalidDataException){}
         var attempts = 0;
         using var failedHttp = new HttpClient(new Transport(_ =>
         {

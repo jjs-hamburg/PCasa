@@ -144,8 +144,8 @@ public partial class MainWindow
         // Multiple selected photos go through one batch session. Do not
         // silently edit only the clicked image when several are selected.
         var orderedSelection = _displayedBrowseIndex
-            .Where(item => thumbnailIds.Contains(item.ImageId))
-            .Select(item => item.ImageId).ToArray();
+            .Where(item => selectedSet.Contains(item.ImageId))
+            .Select(item => item.ImageId).Distinct().ToArray();
         var editMenu=new MenuItem{Header=UiLanguage.T("Bearbeiten mit …")};
         if(orderedSelection.Length>=2)
         {
@@ -162,7 +162,7 @@ public partial class MainWindow
         else if(CachedExternalEditorSource(id) is string editorSource)
             PopulateExternalEditorMenu(editMenu,id,editorSource);
         if(AiEnabled()&&orderedSelection.Length>0&&
-            _displayedBrowseIndex.Where(item=>orderedSelection.Contains(item.ImageId)).All(item=>!VideoFormats.IsVideo(item.FileName)))
+            _displayedBrowseIndex.Where(item=>selectedSet.Contains(item.ImageId)).All(item=>!VideoFormats.IsVideo(item.FileName)))
         {
             if(editMenu.Items.Count>0)editMenu.Items.Add(new Separator());
             var ai=new MenuItem{Header="KI",IsEnabled=!WorkspaceExternalActive(this)&&!ExternalOwnedByOtherWorkspace};
