@@ -8,7 +8,7 @@ Ich habe jahrelang nach einer Fotoverwaltung gesucht, die Picasa für meine Anfo
 
 - **Datenbank:** Ordner lassen sich jederzeit gezielt einlesen und aktualisieren. Bestandsprüfung, Sicherung und Wiederherstellung sind Bestandteil der Anwendung.
 - **Nicht erreichbare Ordner** bleiben mit ihrem katalogisierten Bestand sichtbar.
-- **Dateiverwaltung:** Beim Umbenennen und Verschieben innerhalb von PCasa wird der Katalog direkt aktualisiert, ohne die Bilder neu einzulesen.
+- **Ordnerverwaltung:** Ordner lassen sich direkt in PCasa umbenennen, kopieren und verschieben. Beim Umbenennen und Verschieben wird der Katalog direkt aktualisiert, ohne die Bilder neu einzulesen. Das erleichtert die Organisation großer Fotosammlungen.
 - **Mehrere Fenster** mit fensterübergreifenden Datei- und Ordneroperationen.
 - **Metadaten** werden, soweit vom Dateiformat unterstützt, direkt in den Bilddateien gespeichert. RAW-Originale bleiben unverändert.
 - **Bildbearbeitung:** Neben grundlegenden internen Korrekturen können externe Bearbeitungsprogramme und optional KI-Anbieter eingebunden werden.
