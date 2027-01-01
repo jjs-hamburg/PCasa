@@ -385,18 +385,35 @@ internal static class FolderPathDisplayFlow
                     !ReferenceEquals(alias.Tag.GetType().GetProperty("Target")!.GetValue(alias.Tag),favorite))
                     throw new Exception("Favorite shortcut must reference the actual normal row.");
                 var mode=appearance.GetType().GetProperty("VirtualFolderDisplayMode")!;
+                var legacyPosition=appearance.GetType().GetProperty("VirtualFolderPosition")!;
                 var prevMode=mode.GetValue(appearance);
+                var prevPosition=legacyPosition.GetValue(appearance);
                 try
                 {
-                    foreach(var display in new[]{"Top","Bottom","Free"})
+                    // In Free mode the legacy virtual root can be on the
+                    // opposite edge from the favorite overview. Both section
+                    // boundaries then need a divider. Set the legacy position
+                    // explicitly instead of depending on the test profile.
+                    foreach(var (display,legacy,withConverted) in new[]{
+                        ("Top","Bottom",false),("Bottom","Top",false),
+                        ("Free","Top",false),("Free","Bottom",false),
+                        ("Bottom","Top",true)})
                     {
                         mode.SetValue(appearance,display);
+                        legacyPosition.SetValue(appearance,legacy);
                         var model=new TreeView();
+                        TreeViewItem? converted=null;
+                        if(withConverted)
+                        {
+                            var convertedPath=(string)type.GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
+                            converted=new TreeViewItem{Header="Converted",Tag=PhysicalTag(convertedPath)};
+                            model.Items.Add(converted);
+                        }
                         var placedPhysical=new TreeViewItem{Header="A",Tag=PhysicalTag(nas+@"\A",sourceId)};
                         add.Invoke(main,new object[]{model,placedPhysical});
                         type.GetMethod("PlaceVirtualRoot",flags)!.Invoke(main,new object[]{model,Array.Empty<VirtualFolderRepository.Folder>()});
-                        var virtualRoot=Rows(model).SingleOrDefault(r=>r.Tag?.GetType().Name=="VirtualFolderTag");
-                        if(virtualRoot is not null&&Rows(virtualRoot).Any(r=>r.Tag?.GetType().Name=="VirtualFavoriteTag"))
+                        var virtualRoot=Rows(model).Single(r=>r.Tag?.GetType().Name=="VirtualFolderTag");
+                        if(Rows(virtualRoot).Any(r=>r.Tag?.GetType().Name=="VirtualFavoriteTag"))
                             throw new Exception("Favorite was incorrectly placed inside the general virtual root.");
                         var actual=placement=="Subdirectory"?Rows(placedPhysical).Single():Rows(model).Single(r=>r.Tag?.GetType().Name=="VirtualFavoriteTag");
                         var shortcutRoot=Rows(model).Single(r=>r.Tag?.GetType().Name=="FavoriteShortcutsRootTag");
@@ -404,14 +421,27 @@ internal static class FolderPathDisplayFlow
                         if(!ReferenceEquals(tag.GetType().GetProperty("Target")!.GetValue(tag),actual))
                             throw new Exception("Favorite binding changed with grouped mode.");
                         var all=model.Items.OfType<TreeViewItem>().ToArray();
-                        var divider=all.Single(r=>r.Tag?.GetType().Name=="FolderSectionDividerTag");
-                        int d=Array.IndexOf(all,divider),physicalIndex=Array.IndexOf(all,placedPhysical),shortcut=Array.IndexOf(all,shortcutRoot);
-                        if(divider.IsEnabled||divider.IsHitTestVisible||
-                            (display=="Bottom"?!(physicalIndex<d&&d<shortcut):!(shortcut<d&&d<physicalIndex)))
-                            throw new Exception("Special folder separator or favorite overview is on the wrong side of the physical tree.");
+                        var dividers=all.Where(r=>r.Tag?.GetType().Name=="FolderSectionDividerTag").ToArray();
+                        int physicalIndex=Array.IndexOf(all,placedPhysical),shortcut=Array.IndexOf(all,shortcutRoot),virtualIndex=Array.IndexOf(all,virtualRoot);
+                        bool freeSplit=display=="Free"&&legacy=="Bottom";
+                        bool topOverview=display!="Bottom";
+                        bool bottomOverview=display=="Bottom"||freeSplit;
+                        bool topBoundary=topOverview||withConverted;
+                        int expectedCount=(topBoundary?1:0)+(bottomOverview?1:0);
+                        if(dividers.Length!=expectedCount||dividers.Any(d=>d.IsEnabled||d.IsHitTestVisible))
+                            throw new Exception($"Invalid separator count for {display}/{legacy}, converted={withConverted}: {dividers.Length}, expected {expectedCount}.");
+                        if(topBoundary&&Array.IndexOf(all,dividers[0])!=physicalIndex-1)
+                            throw new Exception("Upper separator must immediately precede the physical tree.");
+                        if(bottomOverview&&Array.IndexOf(all,dividers[^1])!=(display=="Bottom"?shortcut:virtualIndex)-1)
+                            throw new Exception("Lower separator must immediately precede the lower overview.");
+                        if(freeSplit?!(shortcut<physicalIndex&&physicalIndex<virtualIndex):virtualIndex!=shortcut+1)
+                            throw new Exception("Favorite and virtual overview placement changed.");
+                        if((display=="Bottom"&&shortcut<=physicalIndex)||(topOverview&&shortcut>=physicalIndex)||
+                            (converted is not null&&!ReferenceEquals(all[0],converted)))
+                            throw new Exception("Overview or converted root is on the wrong side of the physical tree.");
                     }
                 }
-                finally{mode.SetValue(appearance,prevMode);}
+                finally{mode.SetValue(appearance,prevMode);legacyPosition.SetValue(appearance,prevPosition);}
             }
             // Two same-named folders must not be resolved by caption. The
             // physical target may not yet have a photo-folder ID (empty).
