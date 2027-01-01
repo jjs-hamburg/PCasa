@@ -40,7 +40,7 @@ internal static class FolderPathDisplayFlow
         }
         finally{staging.Delete(true);}
         var cursorType=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.VirtualFolderDragFeedback",true)!;
-        var loadCursor=cursorType.GetMethod("Load",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var loadCursor=cursorType.GetMethod("LoadRequired",BindingFlags.Static|BindingFlags.NonPublic)!;
         foreach(var name in new[]{"copy","move","none"})
         {
             using var cursor=(System.Windows.Input.Cursor?)loadCursor.Invoke(null,new object[]{name});

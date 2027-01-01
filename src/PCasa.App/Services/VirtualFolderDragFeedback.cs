@@ -15,15 +15,25 @@ internal static class VirtualFolderDragFeedback
     {
         try
         {
-            using var stream=Application.GetResourceStream(
-                new Uri($"Assets/VirtualFolderDrag-{name}.cur",UriKind.Relative))?.Stream;
-            return stream is null?null:new Cursor(stream);
+            return LoadRequired(name);
         }
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("VirtualFolder.DragCursor",ex);
             return null;
         }
+    }
+
+    // Resolve against the assembly that owns the resource, not the
+    // entry executable (which can also be the WPF acceptance test host).
+    private static Cursor LoadRequired(string name)
+    {
+        var uri=new Uri($"pack://application:,,,/PCasa.App;component/Assets/VirtualFolderDrag-{name}.cur",
+            UriKind.Absolute);
+        var resource=Application.GetResourceStream(uri)
+            ?? throw new System.IO.IOException($"Missing folder drag cursor resource: {uri}");
+        using var stream=resource.Stream;
+        return new Cursor(stream);
     }
 
     internal static void Show(object sender,GiveFeedbackEventArgs e)
