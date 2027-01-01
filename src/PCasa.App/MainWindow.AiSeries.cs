@@ -15,7 +15,7 @@ public partial class MainWindow
     // immutable inputs. Each result gets its own existing durable save identity.
     private async Task StartGalleryAiAsync(long[] imageIds)
     {
-        if(imageIds.Length==0||_viewerOpen||!AiEnabled()||WorkspaceExternalActive(this)||
+        if(imageIds.Length==0||_aiBusy||_viewerOpen||!AiEnabled()||WorkspaceExternalActive(this)||
             ExternalOwnedByOtherWorkspace||RejectFaceFileOperation("AI"))return;
         _aiBusy=true;
         var batchId=Guid.NewGuid();
@@ -44,6 +44,9 @@ public partial class MainWindow
             var client=new AiImageClient(AiHttp);
             var selector=new AiPromptWindow(settings,AiPromptLibrary.Load(AiSettings.LibraryPath),client,paths){Owner=this};
             if(selector.ShowDialog()!=true||selector.Selection is not { } selected)return;
+            var withReferences=await SelectAiReferencesAsync(selected,paths);
+            if(withReferences is null||_shutdownStarted)return;
+            selected=withReferences;
             var template=selected.Request;
             var references=selected.ReferencePaths??[];
             if(paths.Intersect(references,StringComparer.OrdinalIgnoreCase).Any())

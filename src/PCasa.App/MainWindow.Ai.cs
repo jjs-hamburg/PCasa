@@ -122,6 +122,10 @@ public partial class MainWindow
             var client=new AiImageClient(AiHttp);
             var selector=new AiPromptWindow(settings,library,client){Owner=this};
             if(selector.ShowDialog()!=true||selector.Selection is not { } selected)return;
+            var withReferences=await SelectAiReferencesAsync(selected,[original]);
+            if(withReferences is null||_shutdownStarted)return;
+            selected=withReferences;
+            if(!_viewerOpen||_viewerImageInfo?.Id!=imageId||_externalEditReview is not null)return;
             var request=selected.Request;
             var provider=settings.For(request.Provider);
             var apiKey=provider.ReadKey();
