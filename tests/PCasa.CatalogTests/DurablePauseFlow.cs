@@ -46,7 +46,14 @@ internal static class DurablePauseFlow
 
     private static async Task ExerciseIdleRotation(string dir)
     {
+        // The task view is a read-only projection of an initialized scheduler
+        // journal. Use the same startup path as the application, before any
+        // jobs are enqueued, rather than creating tables from the reader.
+        var db=new LocalDatabase(Path.Combine(dir,"alpha285-idle-view.db"));
+        db.Initialize();
         await using var scheduler=new PCasaScheduler();
+        scheduler.EnableDurablePackages(db);
+        scheduler.RecoverDurablePackages();
         var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var peerEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -75,7 +82,6 @@ internal static class DurablePauseFlow
                 SchedulerTaskView.IdleMaintenanceStatus(yielded with {StartedAt=null})!="Wartet"||
                 SchedulerTaskView.IdleMaintenanceStatus(yielded with {State=SchedulerJobState.Running})!="Läuft")
                 throw new Exception("Task view must distinguish a yielded idle job from one that has not started.");
-            var db=new LocalDatabase(Path.Combine(dir,"alpha285-idle-view.db"));db.Initialize();
             var view=new SchedulerTaskView(scheduler,db,false,false,false,false,false);
             var pixelRow=view.Snapshot(Array.Empty<PCasa.App.AutomaticScanTask>(),false).Rows.Single(r=>r.Key=="pixels:backfill");
             if(pixelRow.Status!=SchedulerTaskViewItem.WaitingForNextSlice||pixelRow.Progress!="1")
@@ -86,6 +92,7 @@ internal static class DurablePauseFlow
                 scheduler.Snapshot().Count(x=>x.Key=="pixels:backfill")!=1||
                 scheduler.Snapshot().Single(x=>x.Key=="pixels:backfill").Processed!=3)
                 throw new Exception("Idle rotation lost rank fairness, progress or identity.");
+            Console.WriteLine("PASS: Real idle rotation retains job identity, progress and yielded task view status.");
         }
         finally{release.TrySetResult();peerRelease.TrySetResult();}
     }
