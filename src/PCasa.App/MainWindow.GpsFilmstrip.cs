@@ -15,7 +15,17 @@ public partial class MainWindow
     public sealed class GpsFilmstripEntry : INotifyPropertyChanged
     {
         public long Id { get; init; }
-        public string Name { get; init; } = "";
+        private string _name = "";
+        public string Name
+        {
+            get => _name;
+            set
+            {
+                if (_name == value) return;
+                _name = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+            }
+        }
         // These flags come from the SAME gallery thumbnail index; no second
         // EXIF/tag/GPS reader or independent state interpretation.
         private bool _hasGps;
@@ -448,13 +458,33 @@ public partial class MainWindow
             {
                 var visible = _gpsFilmstripEntries.ToDictionary(item => item.Id);
                 var removed = _gpsConfirmedRemovedIds.ToHashSet();
+                bool changed = false;
                 foreach (var index in _browseIndex)
                     if (visible.TryGetValue(index.ImageId, out var item))
                     {
+                        item.Name = index.FileName;
+                        if (_gpsFilmstripIndexes.TryGetValue(item.Id, out var prior) &&
+                            !BrowseThumbnailPageCache.SameThumbnailContent(prior, index))
+                        {
+                            item.Bitmap = null;
+                            changed = true;
+                        }
+                        _gpsFilmstripIndexes[item.Id] = index;
                         item.UpdateStatus(index,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
                         if (!index.HasGps) removed.Add(item.Id);
                     }
                 RemoveGpsFilmstripEntries(removed);
+                if (changed)
+                {
+                    ++_gpsFilmstripRevision;
+                    _gpsFilmstripRequestedIds.Clear();
+                    var pending = _gpsFilmstripEntries
+                        .Where(item => item.Bitmap is null && _gpsFilmstripIndexes.ContainsKey(item.Id))
+                        .Take(MaximumGpsFilmstripPhotos)
+                        .Select(item => (item, _gpsFilmstripIndexes[item.Id])).ToList();
+                    foreach (var (item, _) in pending) _gpsFilmstripRequestedIds.Add(item.Id);
+                    if (pending.Count > 0) _ = LoadGpsFilmstripBitmapsAsync(pending, _gpsFilmstripRevision);
+                }
                 _gpsFilmstripStatusIndex = _browseIndex;
             }
             foreach (var item in _gpsFilmstripEntries)
@@ -480,7 +510,7 @@ public partial class MainWindow
 
         var selected = _gpsFilmstripPointIds ?? _selectedImageIds.ToHashSet();
         var oldEntries = _gpsFilmstripEntries.ToDictionary(item => item.Id);
-        var mapNames = _gpsPoints.ToDictionary(point => point.Id, point => point.Name);
+        bool contentChanged = false;
         var entries = new List<GpsFilmstripEntry>();
         var indexes = new Dictionary<long, BrowseThumbnailIndexEntry>();
         for (var i = 0; i < _browseIndex.Count; i++)
@@ -497,22 +527,33 @@ public partial class MainWindow
                 item = new GpsFilmstripEntry
                 {
                     Id = index.ImageId,
-                    Name = mapNames.TryGetValue(index.ImageId, out var gpsName)
-                        ? gpsName : index.FileName,
+                    Name = index.FileName,
                     ShowIcons = _appearance.ShowThumbnailIcons
                 };
+            item.Name = index.FileName;
+            if (_gpsFilmstripIndexes.TryGetValue(item.Id, out var prior) &&
+                !BrowseThumbnailPageCache.SameThumbnailContent(prior, index))
+            {
+                item.Bitmap = null;
+                contentChanged = true;
+            }
             item.UpdateStatus(index,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
             item.ShowIcons = _appearance.ShowThumbnailIcons;
             entries.Add(item);
             indexes[item.Id] = index;
             if (item.Bitmap is null &&
-                _browsePageCache?.TryGet(i, out var cached) == true)
+                _browsePageCache?.TryGetByIdentity(index, out var cached) == true)
                 item.Bitmap = cached;
         }
 
         var unchanged = entries.Count == _gpsFilmstripEntries.Count &&
             entries.Select(item => item.Id)
                 .SequenceEqual(_gpsFilmstripEntries.Select(item => item.Id));
+        if (contentChanged && unchanged)
+        {
+            ++_gpsFilmstripRevision;
+            _gpsFilmstripRequestedIds.Clear();
+        }
         if (!unchanged)
         {
             // A changed source set is a new page/thumbnail generation;

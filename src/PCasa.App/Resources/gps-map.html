@@ -47,7 +47,7 @@ body{font-family:Segoe UI,sans-serif;background:#dfded9}
  collapseAttributionInitially();
  map.on('styledata', collapseAttributionInitially);
  map.on('sourcedata', collapseAttributionInitially);
- let ready=false,highlightedClusterId=null;
+ let ready=false,highlightedClusterId=null,placementEnabled=false;
  let clusters=[],markerEntries=new Map(),transferRevision=-1;
  let transferChunks=[],transferExpected=0,transferRequested=false,
      transferActive=false,transferTotal=0,transferSelected=0,
@@ -68,7 +68,7 @@ body{font-family:Segoe UI,sans-serif;background:#dfded9}
  }
  function drawClusters() {
    const keep=new Set();
-   for(const item of clusters) {
+   for(const item of placementEnabled?[]:clusters) {
      if(!inView(item))continue;
      const key=String(item.id);keep.add(key);
      let entry=markerEntries.get(key);
@@ -270,13 +270,12 @@ body{font-family:Segoe UI,sans-serif;background:#dfded9}
    // Style switching preserves the current camera instead of zooming again.
  });
  map.on('idle',()=>{
-   if(!ready||transferActive||!clusters.length)return;
+   if(!ready||transferActive||placementEnabled||!clusters.length)return;
    if(clusters.some(inView)&&markerEntries.size===0)
      post({type:'gps-overlay-empty',version:transferRevision,
        selected:transferSelected,source:true,layers:0});
  });
  let draftMarker = null;
- let placementEnabled = false;
  function placeDraft(lat,lon,recenter) {
    if (!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180) return;
    if (!draftMarker) {
@@ -297,14 +296,15 @@ body{font-family:Segoe UI,sans-serif;background:#dfded9}
    placementEnabled = false;
    if (draftMarker) { draftMarker.remove(); draftMarker = null; }
    map.getCanvas().style.cursor = '';
+   drawClusters();
  };
  window.pcasaEnablePlacement = enabled => {
    placementEnabled=!!enabled;
    map.getCanvas().style.cursor=placementEnabled ? 'crosshair' : '';
+   drawClusters();
  };
  map.on('click',event=>{
-   if (clickCluster(event)) return;
-   if (!placementEnabled) return;
+   if (!placementEnabled) {clickCluster(event);return;}
    // Photo markers are handled above, independent of the basemap style.
    const lat=event.lngLat.lat,lon=event.lngLat.lng;
    placeDraft(lat,lon,false);

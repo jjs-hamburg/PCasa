@@ -39,14 +39,12 @@ public partial class MainWindow
         // gallery. No uncatalogued disk access occurs on the WPF UI thread.
         var strip = _gpsFilmstripEntries.FirstOrDefault(p => p.Id == imageId);
         BitmapSource? preview = strip?.Bitmap;
-        if (preview is null && sameViewerPhoto)
-            preview = PhotoViewerImage.Source as BitmapSource;
         if (preview is null && _browsePageCache is not null)
         {
             for (var i = 0; i < _browseIndex.Count; i++)
             {
                 if (_browseIndex[i].ImageId != imageId) continue;
-                _browsePageCache.TryGet(i, out preview);
+                _browsePageCache.TryGetByIdentity(_browseIndex[i], out preview);
                 break;
             }
         }

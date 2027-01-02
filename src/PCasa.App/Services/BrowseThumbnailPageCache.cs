@@ -313,6 +313,33 @@ public sealed class BrowseThumbnailPageCache : IDisposable
         if(ready)PageReady?.Invoke(this,EventArgs.Empty);
     }
 
+    public static bool SameThumbnailContent(BrowseThumbnailIndexEntry first,
+        BrowseThumbnailIndexEntry second)
+        => ThumbnailContentKey.From(first) == ThumbnailContentKey.From(second);
+
+    // Non-gallery consumers have catalog entries, not display-index ordinals.
+    // Search only resident pages and the bounded retained cache.
+    public bool TryGetByIdentity(BrowseThumbnailIndexEntry expected, out BitmapSource? bitmap)
+    {
+        lock (_sync)
+        {
+            bitmap = null;
+            if (_disposed) return false;
+            var key = ThumbnailContentKey.From(expected);
+            if (_retainedBitmaps.TryGetValue(_retainedAliases.GetValueOrDefault(key, key), out bitmap))
+                return true;
+            foreach (var (number, page) in _pages)
+            {
+                if (page.Bitmaps is not { } pixels) continue;
+                var start = number * PageSize;
+                for (int offset = 0; offset < pixels.Length && start + offset < _index.Count; offset++)
+                    if (ThumbnailContentKey.From(_index[start + offset]) == key)
+                        return TryGet(start + offset, out bitmap);
+            }
+            return false;
+        }
+    }
+
     public bool TryGet(int imageIndex, out BitmapSource? bitmap)
     {
         lock (_sync)

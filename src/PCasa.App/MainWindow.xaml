@@ -2654,7 +2654,7 @@
  </Button><Button x:Name="GpsProviderButton"  Height="26" Padding="1,0" ToolTip="{loc:Tr Key='Kartenanbieter auswählen'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsProviderButton_Click">
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"><TextBlock Text="{loc:Tr Key='Kartenanbieter'}" FontWeight="Normal"/><Path Data="M2,3 L7,8 L12,3" Width="11" Height="8" Margin="0,0,4,2" Stretch="Fill" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/></StackPanel></Button></WrapPanel>
 </Grid>
-<Grid Grid.Row="6" Height="0" Visibility="Collapsed"><TextBlock x:Name="GpsDraftCoordinates"/><TextBlock x:Name="GpsEditStatus"/></Grid>
+<Grid Grid.Row="6"><Grid Height="0" Visibility="Collapsed"><TextBlock x:Name="GpsDraftCoordinates"/><TextBlock x:Name="GpsEditStatus"/></Grid><TextBlock x:Name="GpsWriteError" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#F08080" Margin="0,3,0,0" FontSize="11"/></Grid>
 </Grid>
  </Border>
                         <Grid Grid.Row="2" x:Name="GpsMapHost" Background="{DynamicResource PcasaWindowBrush}"

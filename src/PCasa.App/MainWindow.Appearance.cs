@@ -1116,9 +1116,10 @@ public partial class MainWindow
         }
     }
 
-    private void CloseSidebar_Click(object sender, RoutedEventArgs e)
+    private async void CloseSidebar_Click(object sender, RoutedEventArgs e)
     {
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
+        bool clearedGps=LeaveGpsSidebar();
         _sidebarMode = null;
         _gpsExpanded = false;
         _appearance.GpsExpanded = false;
@@ -1127,6 +1128,7 @@ public partial class MainWindow
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
         UpdateWorkspaceLayoutPreservingGallery();
         if(!_manualReviewLayoutActive)SaveAppearance();
+        if(clearedGps)await ApplyTagFilterAsync();
     }
 
     private async void SidebarMode_Click(object sender, RoutedEventArgs e)
@@ -1157,6 +1159,7 @@ public partial class MainWindow
     {
         if(_sidebarMode==mode)return;
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
+        bool clearedGps=LeaveGpsSidebar();
         _sidebarMode = mode;
         if(mode!="Info")ClearInfoBatchSidebar();
         else if(_infoBatchTabs is not null)_infoBatchTabs.SelectedIndex=0;
@@ -1169,6 +1172,7 @@ public partial class MainWindow
         UpdateWorkspaceLayoutPreservingGallery();
         if(!_manualReviewLayoutActive)SaveAppearance();
         if (mode == "GPS") ActivateGpsMap();
+        if(clearedGps)await ApplyTagFilterAsync();
         await UpdateSidebarContentAsync();
     }
 

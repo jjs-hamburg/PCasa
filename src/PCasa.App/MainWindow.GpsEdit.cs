@@ -311,6 +311,7 @@ public partial class MainWindow
             PCasaDiagnostics.WriteMessage("GPS.Edit.Rejected", "No targets selected");
             return;
         }
+        GpsWriteError.Visibility=Visibility.Collapsed;
         var draftAtAdmission=_gpsDraft;
         var coordinates = coordinatesOverride ?? draftAtAdmission;
         if (mode != GpsMetadataRepository.EditMode.Remove && coordinates is null)
@@ -433,8 +434,7 @@ public partial class MainWindow
                         {
                             var path = rows.GetString(0);
                             var ext = Path.GetExtension(path).ToLowerInvariant();
-                            if (ext is not (".jpg" or ".jpeg" or ".tif" or ".tiff"
-                                or ".dng" or ".nef" or ".arw" or ".cr2"))
+                            if (!GpsCatalogOperations.SupportsEdit(path))
                                 unsupported.Add(Path.GetFileName(path) + " (" + ext + ")");
                         }
                     }
@@ -526,11 +526,13 @@ public partial class MainWindow
 
     private async Task ObserveGpsEditAsync(Task completion, string key, long[]? ids)
     {
+        string? failure=null;
         try { await completion; }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("GPS.Edit.Package", ex);
+            failure=ex.Message;
         }
         finally
         {
@@ -543,6 +545,13 @@ public partial class MainWindow
                 if (_browseInitialized)
                     await RefreshCompletedImageMutationAsync(key,ids);
                 if (_sidebarMode == "GPS") await RefreshGpsMapAsync();
+                if(failure is not null&&!_shutdownStarted)
+                {
+                    GpsEditStatus.Text=failure;
+                    GpsWriteError.Text=failure;
+                    GpsWriteError.Visibility=Visibility.Visible;
+                    StatusText.Text=UiLanguage.T("GPS-Auftrag fehlgeschlagen: ")+failure;
+                }
             }
         }
     }
@@ -591,7 +600,7 @@ public partial class MainWindow
                     }
                     return result;
                 }, () => version == _gpsAreaRevision,cancellationToken:request.Token);
-            if (version != _gpsAreaRevision) return;
+            if (version != _gpsAreaRevision||_sidebarMode!="GPS") return;
             _gpsAreaFilterIds = ids;
             GpsClearAreaButton.IsEnabled = true;
             await ApplyTagFilterAsync(scrollToTop: true,cancellationToken:request.Token);
@@ -611,12 +620,27 @@ public partial class MainWindow
         finally { if(ReferenceEquals(_gpsAreaCancellation,request))_gpsAreaCancellation=null; }
     }
 
-    private async void GpsClearArea_Click(object sender, RoutedEventArgs e)
+    private bool ClearGpsAreaFilter()
     {
         ++_gpsAreaRevision;
         _gpsAreaCancellation?.Cancel();
-        _gpsAreaFilterIds = null;
-        GpsClearAreaButton.IsEnabled = false;
+        bool hadFilter=_gpsAreaFilterIds is not null;
+        _gpsAreaFilterIds=null;
+        GpsClearAreaButton.IsEnabled=false;
+        return hadFilter;
+    }
+
+    private bool LeaveGpsSidebar()
+    {
+        if(_sidebarMode!="GPS")return false;
+        ClearGpsEditorDraft();
+        ++_gpsQueryRevision;
+        return ClearGpsAreaFilter();
+    }
+
+    private async void GpsClearArea_Click(object sender, RoutedEventArgs e)
+    {
+        ClearGpsAreaFilter();
         await ApplyTagFilterAsync();
         await RefreshGpsMapAsync();
         await PublishGpsClustersAsync();

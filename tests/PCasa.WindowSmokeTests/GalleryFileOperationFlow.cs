@@ -1559,7 +1559,7 @@ internal static class GalleryFileOperationFlow
                         ResultPath=result,ResultSize=stamp.Length,ResultWriteUtc=stamp.LastWriteTimeUtc,
                         InternalSteps=Array.Empty<PhotoEditStep>(),StagedPath=result,ChosenTarget=target,AiModel="test",AiPrompt="test"
                     }),recipeType)!;
-                    return (Task)admitAi.Invoke(window,[recipe,key])!;
+                    return (Task)admitAi.Invoke(window,[recipe,key,false,null])!;
                 }
                 void BlockAi(SchedulerJobSnapshot state)
                 {

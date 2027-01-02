@@ -1620,6 +1620,8 @@ public partial class MainWindow
     private void PhotoViewerWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if(TryHandleFolderInlineRenameKey(e))return;
+        if(_sidebarMode=="GPS"&&GpsPlaceSearchBox.IsKeyboardFocusWithin&&e.Key==Key.Enter)
+        {GpsPlaceSearch_KeyDown(GpsPlaceSearchBox,e);return;}
         if (!_viewerOpen && _sidebarMode == "GPS" && e.Key == Key.Escape &&
             (GpsFullscreenImageOverlay.Visibility == Visibility.Visible || _gpsFullscreen))
         {

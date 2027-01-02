@@ -1153,7 +1153,7 @@ public partial class MainWindow
             for (var i = 0; i < _browseIndex.Count; i++)
                 if (_browseIndex[i].ImageId == id)
                 {
-                    if (_browsePageCache.TryGet(i, out var bitmap) && bitmap is not null)
+                    if (_browsePageCache.TryGetByIdentity(_browseIndex[i], out var bitmap) && bitmap is not null)
                     {
                         GpsPhotoPreview.Source = bitmap;
                         GpsPhotoPreview.Visibility = Visibility.Visible;

@@ -20,6 +20,9 @@ public static class ExifToolKeywordWriter
     // scheduler, background service, retry policy or persistent queue.
     private static readonly AdaptiveMetadataWriteTimeout WriteTimeouts = new();
 
+    public static bool SupportsDirectGps(string path)=>Path.GetExtension(path).ToLowerInvariant() is
+        ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".dng" or ".nef" or ".arw" or ".cr2" or ".psd" or ".png";
+
     public static bool HasActiveWrites => Volatile.Read(ref _activeWrites) != 0;
 
     public static bool HasLiveSessions
@@ -329,8 +332,7 @@ public static class ExifToolKeywordWriter
                 throw new ArgumentOutOfRangeException(nameof(latitude),
                     "Ungültige GPS-Koordinaten.");
             var extension = Path.GetExtension(imagePath).ToLowerInvariant();
-            if (extension is not (".jpg" or ".jpeg" or ".tif" or ".tiff"
-                or ".dng" or ".nef" or ".arw" or ".cr2" or ".psd" or ".png"))
+            if (!SupportsDirectGps(imagePath))
                 throw new NotSupportedException(
                     "GPS-Direktschreiben für " + extension +
                     " ist nicht verifiziert. Keine Sidecars werden erzeugt.");

@@ -3054,11 +3054,16 @@ internal static class Program
                     if (!reused.TryGet(1, out var retainedBitmap) ||
                         !ReferenceEquals(initialBitmap, retainedBitmap))
                         throw new Exception("Unchanged packed span was decoded again after reordering.");
+                    if (!reused.TryGetByIdentity(firstEntry, out var identityBitmap) ||
+                        !ReferenceEquals(initialBitmap, identityBitmap))
+                        throw new Exception("GPS thumbnail lookup used the wrong display ordinal.");
                     reused.SetIndex(new[] { secondEntry, firstEntry with { ByteOffset = data.Length } });
                     WarmAndWait();
                     if (!reused.TryGet(1, out var renewedBitmap) || renewedBitmap is null ||
                         ReferenceEquals(initialBitmap, renewedBitmap))
                         throw new Exception("Changed packed span reused stale pixels.");
+                    if (reused.TryGetByIdentity(firstEntry, out var stale) && stale is not null)
+                        throw new Exception("GPS thumbnail lookup returned an obsolete revision.");
                 }
                 finally { File.Delete(packPath); }
             }

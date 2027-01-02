@@ -16,6 +16,8 @@ public class GpsCatalogOperations(LocalDatabase database,
 {
     public enum EditMode { MissingOnly, Replace, Remove }
 
+    public static bool SupportsEdit(string path)=>CatalogMediaFormats.IsRawPath(path)||ExifToolKeywordWriter.SupportsDirectGps(path);
+
     public void Apply(long imageId, double? latitude, double? longitude,
         EditMode mode, CancellationToken token, Action<string>? starting = null,
         string? packageKey = null)
