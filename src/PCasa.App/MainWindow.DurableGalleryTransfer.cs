@@ -32,7 +32,9 @@ public partial class MainWindow
             throw new InvalidDataException("Leeres Dateiübertragungspaket.");
         var journal = _durableGalleryTransfers;
         var package = new SchedulerTaskPackage(key);
-        var phase = recipe.Move ? "Bilder verschieben" : "Bilder kopieren";
+        var phase = recipe.Sources.All(FolderScanner.IsSupportedImagePath)
+            ? (recipe.Move ? "Bilder verschieben" : "Bilder kopieren")
+            : (recipe.Move ? "Dateien verschieben" : "Dateien kopieren");
         var presentationTier = _activeBrowseTier;
         var navigationAtStart = _explicitGalleryNavigationVersion;
         var fencedEpochs = new Dictionary<string, long>(
@@ -370,7 +372,7 @@ public partial class MainWindow
                                 "Verschiebung nicht im Katalog bestätigt: " +
                                 receipt.Destination);
                     }
-                    else
+                    else if(FolderScanner.IsSupportedImagePath(receipt.Destination))
                     {
                         // Never delete a newly indexed replacement on retry:
                         // detach ONLY the originally observed destination ID.

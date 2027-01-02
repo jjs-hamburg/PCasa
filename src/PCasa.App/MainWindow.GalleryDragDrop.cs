@@ -105,6 +105,7 @@ public partial class MainWindow
             if(FolderDragCursorRelativeTo(tree) is not Point treePoint||
                treePoint.X<0||treePoint.Y<0||treePoint.X>tree.ActualWidth||treePoint.Y>tree.ActualHeight)
             {
+                _explorerTreeRightDrag=false;
                 StopFolderDragExpansion();
                 if (_folderDropHighlightTimer?.IsEnabled != true)HighlightDropFolder(null);
             }
@@ -457,7 +458,7 @@ public partial class MainWindow
 
     private void FolderTreeFiles_DragOver(object sender, DragEventArgs e)
     {
-        if(TryVirtualDragOver(sender,e)||TryFolderTransferDragOver(sender,e))return;
+        if(TryVirtualDragOver(sender,e)||TryFolderTransferDragOver(sender,e)||TryExplorerTreeDragOver(sender,e))return;
         if(sender is not TreeView tree){e.Effects=DragDropEffects.None;e.Handled=true;return;}
         var files = DropFiles(e);
         var keys=e.KeyStates;
@@ -498,7 +499,7 @@ public partial class MainWindow
     private void FolderTreeFiles_Drop(object sender, DragEventArgs e)
     {
         StopFolderDragAutoScroll();
-        if(TryVirtualDrop(sender,e)||TryFolderTransferDrop(sender,e))return;
+        if(TryVirtualDrop(sender,e)||TryFolderTransferDrop(sender,e)||TryExplorerTreeDrop(sender,e))return;
         if(RejectFaceFileOperation("FolderDrop"))
         {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
         // Capture the drop hit-test while the highlighted TreeViewItem is

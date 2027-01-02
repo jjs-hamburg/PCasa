@@ -825,7 +825,7 @@ public partial class MainWindow
         if(RejectFaceFileOperation(move ? "Move" : "Copy",$"Trigger={trigger}; Destination={targetDirectory}"))return;
         // Final fence for any delayed drop callback. Explicit Duplicate
         // still deliberately permits the source folder.
-        if(trigger.StartsWith("GalleryDrop;",StringComparison.Ordinal)||
+        if(trigger=="ExplorerTreeDrop"||trigger.StartsWith("GalleryDrop;",StringComparison.Ordinal)||
            trigger.StartsWith("FolderDrop;",StringComparison.Ordinal)||
            trigger.StartsWith("RightDropMenu",StringComparison.Ordinal))
         {
@@ -843,7 +843,7 @@ public partial class MainWindow
         string target;
         try
         {
-            requested = input.Where(FolderScanner.IsSupportedImagePath)
+            requested = input.Where(path=>trigger=="ExplorerTreeDrop"||FolderScanner.IsSupportedImagePath(path))
                 .Select(Path.GetFullPath)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (requested.Length == 0)
@@ -876,7 +876,9 @@ public partial class MainWindow
         try
         {
             BeginVisibleManualOperationForDirectory(key,
-                move ? "Bilder verschieben" : "Bilder kopieren", requested.Length,target);
+                requested.All(FolderScanner.IsSupportedImagePath)
+                    ? (move ? "Bilder verschieben" : "Bilder kopieren")
+                    : (move ? "Dateien verschieben" : "Dateien kopieren"), requested.Length,target);
             var package = BuildDurableGalleryTransferPackage(
                 key, payload, recovered: false);
             var completion=await _scheduler.AdmitDurablePackageAsync(

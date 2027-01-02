@@ -46,6 +46,17 @@ internal static class FolderPathDisplayFlow
             using var cursor=(System.Runtime.InteropServices.SafeHandle?)loadCursor.Invoke(null,new object[]{name});
             if(cursor is null||cursor.IsInvalid)throw new Exception("Missing or invalid folder drag feedback cursor: "+name);
         }
+        var externalEffect=typeof(MainWindow).GetMethod("ExplorerTreePreferredEffect",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var both=DragDropEffects.Copy|DragDropEffects.Move;
+        DragDropEffects External(string[] paths,DragDropKeyStates keys,bool right=false)
+            =>(DragDropEffects)externalEffect.Invoke(null,new object[]{paths,@"C:\Target",keys,both,right})!;
+        if(External(new[]{@"C:\Album",@"C:\image.jpg"},DragDropKeyStates.None)!=DragDropEffects.Move||
+            External(new[]{@"C:\Album",@"D:\image.jpg"},DragDropKeyStates.None)!=DragDropEffects.Copy||
+            External(new[]{@"C:\Album"},DragDropKeyStates.ControlKey)!=DragDropEffects.Copy||
+            External(new[]{@"D:\Album"},DragDropKeyStates.ShiftKey)!=DragDropEffects.Move||
+            External(new[]{@"C:\Album"},DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey)!=DragDropEffects.None||
+            External(new[]{@"C:\Album"},DragDropKeyStates.None,true)!=DragDropEffects.Copy)
+            throw new Exception("Explorer tree drop does not respect Windows modifier or right drag policy.");
         var kind=cursorType.GetMethod("CursorKind",BindingFlags.Static|BindingFlags.NonPublic)!;
         foreach(var (effect,expected) in new[]{(DragDropEffects.None,"none"),(DragDropEffects.Copy,"copy"),
             (DragDropEffects.Move,"move"),(DragDropEffects.Copy|DragDropEffects.Scroll,"copy")})
