@@ -1285,8 +1285,10 @@ internal static class Program
                     string.Join(", ", labels));
             var fileMenu = items.Single(item => Equals(item.Header, "Datei"));
             if (!fileMenu.Items.OfType<MenuItem>().Select(item=>item.Header?.ToString())
-                .SequenceEqual(new[]{"Neues Fenster","Beenden"}))
-                throw new Exception("File menu must contain New window and Exit.");
+                .SequenceEqual(new[]{"Neues Fenster","Neuer virtueller Ordner","Beenden"}) ||
+                window.FindName("NewVirtualFolderMenuItem") is not MenuItem createVirtualFolder ||
+                !ReferenceEquals(fileMenu.Items[1],createVirtualFolder))
+                throw new Exception("File menu must contain New window, New virtual folder and Exit in that order.");
             var optionsMenu = items.Single(item => Equals(item.Header, "Optionen"));
             var optionLabels = optionsMenu.Items.OfType<MenuItem>()
                 .Select(item => item.Header?.ToString()).ToArray();
@@ -2152,8 +2154,6 @@ internal static class Program
                 window.FindName("GalleryBackgroundTextureMenu") is not null)
                 throw new Exception("Legacy appearance menu still exposes duplicate settings.");
             Console.WriteLine("PASS: All display settings are staged by one dialog; cancel closes without applying.");
-            if(window.FindName("NewVirtualFolderMenuItem") is not MenuItem)
-                throw new Exception("Empty virtual folder creation missing from File menu.");
             var createMenu=new ContextMenu();
             typeof(MainWindow).GetMethod("AddVirtualAssignmentMenu",
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
