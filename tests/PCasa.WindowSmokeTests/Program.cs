@@ -2073,6 +2073,13 @@ internal static class Program
                     r.GroupName == "Appearance_caption").Select(r => r.Tag?.ToString())
                     .SequenceEqual(new[] { "10", "12", "14" }))
                     throw new Exception("Caption font-size choices were lost or reordered.");
+                var shadowButtons=Descendants<RadioButton>(contentIn(options))
+                    .Where(r=>r.GroupName=="Appearance_shadow").ToArray();
+                var pngButtons=Descendants<RadioButton>(contentIn(options))
+                    .Where(r=>r.GroupName=="Appearance_png").ToArray();
+                if(shadowButtons.Length!=4||pngButtons.Length!=2||pngButtons[0].Margin.Right<=0||
+                    shadowButtons.Any(r=>r.Margin.Right!=pngButtons[0].Margin.Right))
+                    throw new Exception("Thumbnail shadow choices need the same spacing as transparent PNG choices.");
                 var statusSymbols = Descendants<TextBlock>(contentIn(status))
                     .Where(b => b.Text is "✓" or "↻" or "◷" or "⊘" or "!" or "?" or "●")
                     .Select(b => b.Text).ToArray();
@@ -3265,6 +3272,11 @@ internal static class Program
             var physicalSequence=PhotoSequence.Create(virtualRows,new HashSet<long>(),synthetic[0].ImageId,PhotoSequenceScope.Gallery);
             if(physicalSequence.Count!=2||physicalSequence.At(0).VirtualSectionId is not null)
                 throw new Exception("Physical navigation must not duplicate virtual references.");
+            var remainingAlbum=albumSequence.Without(new HashSet<long>{synthetic[0].ImageId});
+            if(remainingAlbum.Count!=1||remainingAlbum.At(0).ImageId!=synthetic[240].ImageId||
+                remainingAlbum.At(0).VirtualSectionId!=-1||physicalSequence.Count!=2||
+                remainingAlbum.Without(new HashSet<long>{synthetic[240].ImageId}).Count!=0)
+                throw new Exception("Removing virtual membership changed physical navigation or escaped the album.");
             var colorMethod=typeof(BrowseGallerySurface).GetMethod("FilenameBrush",
                 System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
             var colorSurface=new BrowseGallerySurface();

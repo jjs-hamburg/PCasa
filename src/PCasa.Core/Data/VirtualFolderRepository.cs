@@ -220,12 +220,12 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     }
 
     public void Assign(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,false);
-    public void Remove(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,true);
-    private void ChangeMembership(string folder,IEnumerable<long> ids,bool remove)
+    public HashSet<long> Remove(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,true);
+    private HashSet<long> ChangeMembership(string folder,IEnumerable<long> ids,bool remove)
     {
         if(folder.Length==0)
         {
-            if(remove)return; // The synthetic root has no direct memberships.
+            if(remove)return []; // The synthetic root has no direct memberships.
             throw new ArgumentException("Select a virtual folder.");
         }
         using var gate=database.EnterCatalogWrite(manual:true);
@@ -233,18 +233,25 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         using var tx=c.BeginTransaction();
         using var cmd=c.CreateCommand();
         cmd.Transaction=tx;
-        ChangeMembership(cmd,folder,ids,remove);
+        var removed=ChangeMembership(cmd,folder,ids,remove);
         tx.Commit();
+        return removed;
     }
 
-    private static void ChangeMembership(SqliteCommand cmd,string folder,IEnumerable<long> ids,bool remove)
+    private static HashSet<long> ChangeMembership(SqliteCommand cmd,string folder,IEnumerable<long> ids,bool remove)
     {
         cmd.Parameters.Clear();
         cmd.CommandText=remove?"DELETE FROM virtual_folder_images WHERE folder_id=$root AND image_id=$id":
             "INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id) SELECT $root,id FROM images WHERE id=$id";
         cmd.Parameters.AddWithValue("$root",folder);
         var parameter=cmd.Parameters.Add("$id",SqliteType.Integer);
-        foreach(long id in ids.Distinct()){parameter.Value=id;cmd.ExecuteNonQuery();}
+        var removed=new HashSet<long>();
+        foreach(long id in ids.Distinct())
+        {
+            parameter.Value=id;
+            if(cmd.ExecuteNonQuery()>0&&remove)removed.Add(id);
+        }
+        return removed;
     }
 
     public Plan ReadPlan(string root)

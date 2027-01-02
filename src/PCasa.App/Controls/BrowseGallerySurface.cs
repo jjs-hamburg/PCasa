@@ -229,6 +229,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
     private long? _dragStartingImageId;
     private Point? _rightDragStartingPoint;
     private long? _rightDragStartingImageId;
+    private long? _rightDragStartingSectionId;
     private long? _pendingSimpleClickImageId;
     private ModifierKeys _pendingSimpleClickModifiers;
     private int? _hoveredImageIndex;
@@ -1275,21 +1276,24 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         EnsureLayout();
         _rightDragStartingPoint = null;
         _rightDragStartingImageId = null;
+        _rightDragStartingSectionId = null;
         if(CaptureTransferMode){e.Handled=true;return;}
         var imageIndex = HitTestImageIndex(e.GetPosition(this));
         if (imageIndex is not int index || index < 0 || index >= _index.Count)
             return;
 
         var id = _index[index].ImageId;
+        var section = _index[index].GallerySectionId;
+        GallerySectionActivated?.Invoke(section);
         // Windows Explorer keeps the current multi-selection when the
         // mouse goes down on one of its selected items. An unselected item
         // becomes the selection BEFORE it is offered for right-dragging.
         if (!_selectedImageIds.Contains(id))
             ImageClicked?.Invoke(this,
-                new BrowseImageClickedEventArgs(id, ModifierKeys.None));
-        if(HitTestImageIndex(e.GetPosition(this)) is int occurrence)GallerySectionActivated?.Invoke(_index[occurrence].GallerySectionId);
+                new BrowseImageClickedEventArgs(id, ModifierKeys.None,sectionId:section));
         _rightDragStartingPoint = e.GetPosition(null);
         _rightDragStartingImageId = id;
+        _rightDragStartingSectionId = section;
         e.Handled = true;
     }
 
@@ -1297,15 +1301,17 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
     {
         base.OnMouseRightButtonUp(e);
         var imageId = _rightDragStartingImageId;
+        var section = _rightDragStartingSectionId;
         var initial = _rightDragStartingPoint;
         _rightDragStartingImageId = null;
+        _rightDragStartingSectionId = null;
         _rightDragStartingPoint = null;
         if (imageId is not long id || initial is not Point origin)
             return; // A completed drag must never open a thumbnail menu.
 
         if (!PassedDragThreshold(origin, e.GetPosition(null)))
             ImageContextRequested?.Invoke(this,
-                new BrowseImageClickedEventArgs(id, Keyboard.Modifiers));
+                new BrowseImageClickedEventArgs(id, Keyboard.Modifiers,sectionId:section));
         e.Handled = true;
     }
 

@@ -443,23 +443,159 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);}
     }
 
-    private async Task RemoveVirtualImagesAsync(string folder,long[] ids)
+    // null means physical; an empty folder ID deliberately represents
+    // an unresolved/aggregate virtual occurrence, never physical deletion.
+    private sealed record VirtualDeleteScope(string? FolderId,long? FavoriteSourceId);
+
+    private VirtualDeleteScope? ResolveVirtualDeleteScope(long? section=null)
     {
+        if(section is <0)
+        {
+            var key=VirtualGalleryKey(section.Value);
+            if(key?.StartsWith("folder:",StringComparison.Ordinal)==true)
+                return new(key[7..],null);
+            if(key?.StartsWith("favorite:",StringComparison.Ordinal)==true&&long.TryParse(key[9..],out var source))
+                return new(null,source);
+            return new("",null);
+        }
+        if(section is >0&&IntegratedVirtualGallery&&VirtualCollectionActive)
+            return new("",null); // inconsistent physical occurrence: fail closed
+        if(_virtualFolderId is string folder)return new(folder,null);
+        if(_virtualFavoriteFolder is long favorite)return new(null,favorite);
+        return null;
+    }
+
+    private VirtualDeleteScope? CurrentVirtualDeleteScope()
+    {
+        // The viewer's actual occurrence wins over stale tree/sidebar scope.
+        long? section=_viewerOpen&&_viewerSequence is { } sequence&&_viewerCurrentIndex>=0&&
+            _viewerCurrentIndex<sequence.Count?sequence.At(_viewerCurrentIndex).GallerySectionId:null;
+        return ResolveVirtualDeleteScope(section);
+    }
+
+    private async Task RemoveVirtualImagesAsync(VirtualDeleteScope scope,long[] ids)
+    {
+        if(ids.Length==0||RejectFaceFileOperation("VirtualDelete"))return;
         try
         {
-            if(folder.Length==0)
-            {StatusText.Text=UiLanguage.T("Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.");return;}
             var repo=new VirtualFolderRepository(_database);
-            var direct=await Task.Run(()=>repo.ReadDirectIds(folder));
-            if(!ids.Any(direct.Contains))
+            var requested=ids.Distinct().ToArray();
+            string name;
+            long[] direct;
+            if(scope.FolderId is {Length:>0} folder)
+            {
+                var snapshot=await Task.Run(()=>(repo.ReadFolders().FirstOrDefault(f=>f.Id==folder)?.Name,
+                    repo.ReadDirectIds(folder)));
+                name=snapshot.Item1??"";
+                direct=requested.Where(snapshot.Item2.Contains).ToArray();
+            }
+            else if(scope.FavoriteSourceId is long source)
+            {
+                var store=new FavoriteRepository(_database);
+                var snapshot=await Task.Run(()=>
+                {
+                    if(!store.ReadFolders().TryGetValue(source,out var definition)||definition.Mode!="Virtual")
+                        return (Name:"",Ids:new HashSet<long>());
+                    return (Name:definition.DisplayName,Ids:store.ReadSource(source).Files.Select(f=>f.Id).ToHashSet());
+                });
+                name=snapshot.Name;
+                direct=requested.Where(snapshot.Ids.Contains).ToArray();
+            }
+            else {name="";direct=[];}
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+            if(direct.Length==0)
             {StatusText.Text=UiLanguage.T("Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.");return;}
-            await Task.Run(()=>repo.Remove(folder,ids));
-            await RefreshVirtualCountsAsync();
-            await RefreshOtherVirtualMembershipAsync();
-            _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
-            await ApplyTagFilterAsync();
+            if(_appearance.ConfirmVirtualImageDeletion)
+            {
+                var prompt=UiLanguage.Format("{0:N0} Bildzuordnung(en) aus „{1}“ löschen?",direct.Length,name)+"\n\n"+
+                    UiLanguage.T("Originaldateien bleiben erhalten.");
+                if(scope.FavoriteSourceId.HasValue)
+                    prompt+="\n"+UiLanguage.T("Die Favoritenmarkierung dieser Bilder wird entfernt.");
+                if(PcasaDialog.Show(this,prompt,UiLanguage.T("Löschen (aus virtuellem Ordner)"),
+                    MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            }
+            if(RejectFaceFileOperation("VirtualDeleteAfterConfirmation"))return;
+            HashSet<long> removed=[];
+            if(scope.FavoriteSourceId is long favorite)
+            {
+                if(_favoriteWriteActive)return;
+                await ApplyFavoriteMutationAsync(store=>removed=store.RemoveVirtualMemberships(favorite,direct));
+            }
+            else if(scope.FolderId is {Length:>0} id)
+            {
+                removed=await Task.Run(()=>repo.Remove(id,direct));
+            }
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted||removed.Count==0)return;
+            // Do not touch another selection or jump back to an album after
+            // the user has navigated away during the catalog write.
+            foreach(var window in WorkspaceWindows.ToArray())
+            {
+                if(window._shutdownStarted||window.CurrentVirtualDeleteScope()!=scope)continue;
+                window._selectedImageIds.ExceptWith(removed);
+                if(window._selectedImageIds.Count==0)window._gallerySelection.Reset();
+                window.ApplyGallerySelection();
+            }
+            if(scope.FolderId is {Length:>0})
+            {
+                await RefreshVirtualCountsAsync();
+                if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync(scrollToTop:false);
+                await RefreshOtherVirtualMembershipAsync();
+            }
+            foreach(var window in WorkspaceWindows.ToArray())
+                if(!window._shutdownStarted&&!window.Dispatcher.HasShutdownStarted)
+                    window.AdvanceViewerAfterVirtualRemoval(scope,removed);
+            StatusText.Text=UiLanguage.Format("{0:N0} Bildzuordnung(en) gelöscht",removed.Count);
         }
         catch(Exception ex){ShowFileActionError(ex);}
+    }
+
+    private void AdvanceViewerAfterVirtualRemoval(VirtualDeleteScope scope,HashSet<long> removed)
+    {
+        if(!_viewerOpen||CurrentVirtualDeleteScope()!=scope||_viewerSequence is not { } old||
+            _viewerCurrentIndex<0||_viewerCurrentIndex>=old.Count)return;
+        var current=old.At(_viewerCurrentIndex).ImageId;
+        var next=old.Without(removed);
+        if(next.Count==old.Count)return;
+        if(removed.Contains(current)&&!ConfirmCropExit())return;
+        if(_gpsSelectionBeforeViewer is { } gps)
+            _gpsSelectionBeforeViewer=gps.Where(id=>!removed.Contains(id)).ToArray();
+        if(_viewerOpeningFocusedImageId is long opening&&removed.Contains(opening))
+            _viewerOpeningFocusedImageId=null;
+        if(next.Count==0)
+        {
+            ClosePhotoViewer();
+            if(!_viewerOpen)
+            {
+                _selectedImageIds.ExceptWith(removed);
+                if(_selectedImageIds.Count==0)_gallerySelection.Reset();
+                ApplyGallerySelection();
+            }
+            return;
+        }
+        var keep=next.IndexOfImage(current);
+        if(keep<0)
+        {
+            // Same order and occurrence even when the image also exists in
+            // a physical folder or a second album.
+            for(int offset=1;offset<old.Count;offset++)
+            {
+                var candidate=old.At(old.Move(_viewerCurrentIndex,offset)).ImageId;
+                if(removed.Contains(candidate))continue;
+                keep=next.IndexOfImage(candidate);
+                if(keep>=0)break;
+            }
+        }
+        if(keep<0)return;
+        _viewerSequence=next;
+        _viewerCurrentIndex=keep;
+        UpdateViewerCacheWindow();
+        UpdateViewerSequenceTitle();
+        if(next.At(keep).ImageId!=current)
+        {
+            ClearViewerPersonFocus();
+            SelectViewerImage(next.At(keep).ImageId);
+            ShowViewerImage();
+        }
     }
 
     private void AddVirtualAssignmentMenu(ContextMenu menu,long[] ids)
@@ -488,12 +624,6 @@ public partial class MainWindow
             }
         }
         Add(root,"");menu.Items.Add(root);
-        if(_virtualFolderId is {Length:>0} current&&new VirtualFolderRepository(_database).ReadDirectIds(current).Overlaps(ids))
-        {
-            var remove=new MenuItem{Header=UiLanguage.T("Aus virtuellem Ordner entfernen")};
-            remove.Click+=async (_,_)=>await RemoveVirtualImagesAsync(current,ids);
-            menu.Items.Add(remove);
-        }
     }
 
     private VirtualRootInsertionAdorner? _virtualRootInsertion;

@@ -1077,24 +1077,34 @@ public partial class MainWindow
 
     private object? _galleryDeleteRequest;
 
-    private async Task DeleteSelectedImagesAsync(string trigger,long[]? imageIds = null,
+    private Task DeleteSelectedImagesAsync(string trigger,long[]? imageIds = null,
         DuplicateKeepSelection.Deletion[]? duplicatePlan = null)
+        => DeleteSelectionAsync(trigger,imageIds??_selectedImageIds.ToArray(),duplicatePlan,CurrentVirtualDeleteScope());
+
+    private async Task DeleteSelectionAsync(string trigger,long[] imageIds,
+        DuplicateKeepSelection.Deletion[]? duplicatePlan,VirtualDeleteScope? scope)
     {
         if(_galleryDeleteRequest is not null)return;
         var request=new object();
         _galleryDeleteRequest=request;
-        try{await DeleteSelectedImagesCoreAsync(request,trigger,imageIds,duplicatePlan);}
+        try
+        {
+            if(scope is not null&&!ReviewGalleryReadOnly)
+            {
+                await RemoveVirtualImagesAsync(scope,imageIds);
+                return;
+            }
+            // A captured physical command must never fall through to file
+            // deletion if the current visual scope is now virtual.
+            if(!ReviewGalleryReadOnly&&CurrentVirtualDeleteScope() is not null)return;
+            await DeleteSelectedImagesCoreAsync(request,trigger,imageIds,duplicatePlan);
+        }
         finally{if(ReferenceEquals(_galleryDeleteRequest,request))_galleryDeleteRequest=null;}
     }
 
     private async Task DeleteSelectedImagesCoreAsync(object request,string trigger,long[]? imageIds,
         DuplicateKeepSelection.Deletion[]? duplicatePlan)
     {
-        if(_virtualFolderId is string collection&&!ReviewGalleryReadOnly)
-        {
-            await RemoveVirtualImagesAsync(collection,imageIds??_selectedImageIds.ToArray());
-            return;
-        }
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
         if (duplicatePlan is null && IsDuplicateAttribute(CurrentAttributeFilter))
@@ -1104,8 +1114,6 @@ public partial class MainWindow
         }
         var duplicateFilterVersion = _attributeFilterChangeVersion;
         var ids = imageIds ?? _selectedImageIds.ToArray();
-        if(_virtualFavoriteFolder is not null&&!ReviewGalleryReadOnly)
-        {await SetFavoritesAsync(ids,false);return;}
         if(ReviewGalleryReadOnly)
         {
             await RemoveReviewPhotosAsync(ids);return;

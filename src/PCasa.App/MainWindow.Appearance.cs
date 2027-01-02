@@ -19,6 +19,7 @@ public partial class MainWindow
         public string Theme { get; set; } = "Dark";
         public Dictionary<string,string> InfoRenameTemplates { get; set; } = new();
         public bool VirtualFoldersEnabled { get; set; } = true;
+        public bool ConfirmVirtualImageDeletion { get; set; } = true;
         public string VirtualFolderDisplayMode { get; set; } = "Free";
         public string VirtualFolderPosition { get; set; } = "Bottom"; // migration fallback for legacy grouped albums
         public string VirtualFolderPlacement { get; set; } = "Parallel";

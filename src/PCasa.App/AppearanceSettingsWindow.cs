@@ -358,7 +358,7 @@ public sealed class AppearanceSettingsWindow : Window
             IsChecked = value == selected,
             Tag = value,
             FontSize = 12, MinHeight = 25,
-            Margin = group is "caption" or "sequence" or "theme" or "status" or "viewerwheel" or "png"
+            Margin = group is "caption" or "sequence" or "theme" or "status" or "viewerwheel" or "png" or "shadow"
                 ? new Thickness(0, 0, 12, 0) : new Thickness(0, 0, 0, 0),
             VerticalContentAlignment = VerticalAlignment.Center
         };

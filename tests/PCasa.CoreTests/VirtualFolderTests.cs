@@ -55,7 +55,20 @@ internal static class VirtualFolderTests
             !paths.All(path=>File.ReadAllText(path)==Path.GetFileName(path))||
             catalog.CountAll()!=4)
             throw new Exception("Creating virtual folders changed originals or other memberships.");
-        Console.WriteLine("PASS: Atomic virtual creation from exact folder, selected images or empty source.");
+        if(!repo.Remove(direct,new[]{ids[1],ids[3],ids[1]}).SetEquals(new[]{ids[1]})||
+            !repo.ReadDirectIds(direct).SetEquals(new[]{ids[0]})||
+            !repo.ReadDirectIds(selected).SetEquals(new[]{ids[1],ids[3]})||
+            repo.Remove("",ids).Count!=0)
+            throw new Exception("Virtual deletion touched another album or reported nonexistent memberships.");
+        var favorites=new FavoriteRepository(db);
+        favorites.Set(ids,true);
+        favorites.CreateFolder(sourceId,"Virtual","-Best","Parallel");
+        if(!favorites.RemoveVirtualMemberships(sourceId,new[]{ids[1],ids[3],ids[1]}).SetEquals(new[]{ids[1]})||
+            !favorites.ReadIds().SetEquals(new[]{ids[0],ids[2],ids[3]})||
+            !repo.ReadDirectIds(selected).SetEquals(new[]{ids[1],ids[3]})||
+            !paths.All(path=>File.ReadAllText(path)==Path.GetFileName(path))||catalog.CountAll()!=4)
+            throw new Exception("Favorite or album removal affected an unrelated flag, original or catalog identity.");
+        Console.WriteLine("PASS: Atomic virtual creation and scoped virtual/favorite membership deletion.");
     }
 
     public static void Run(string parent)

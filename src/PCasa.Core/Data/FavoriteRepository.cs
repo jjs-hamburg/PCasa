@@ -59,6 +59,31 @@ public sealed class FavoriteRepository(LocalDatabase database)
         cmd.ExecuteNonQuery();
     }
 
+    // A virtual favorite folder is a live view of favorite flags in ONE
+    // physical folder. Revalidate that identity in the write transaction.
+    public HashSet<long> RemoveVirtualMemberships(long folderId,IEnumerable<long> ids)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            DELETE FROM image_favorites WHERE image_id=$id AND EXISTS (
+                SELECT 1 FROM images i JOIN favorite_folders f ON f.source_folder_id=i.photo_folder_id
+                WHERE i.id=$id AND i.photo_folder_id=$folder AND f.mode='Virtual'
+            )
+            """;
+        cmd.Parameters.AddWithValue("$folder",folderId);
+        var parameter=cmd.Parameters.Add("$id",SqliteType.Integer);
+        var removed=new HashSet<long>();
+        foreach(var id in ids.Distinct())
+        {
+            parameter.Value=id;
+            if(cmd.ExecuteNonQuery()>0)removed.Add(id);
+        }
+        tx.Commit();
+        return removed;
+    }
+
     public void Set(IEnumerable<long> ids,bool favorite)
     {
         using var gate=database.EnterCatalogWrite(manual:true);

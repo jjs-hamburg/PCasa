@@ -209,13 +209,13 @@ public partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1)});
         grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        for(int i=0;i<5;i++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        for(int i=0;i<6;i++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         panel.Children.Add(grid);
         void Cell(UIElement child,int row,int column)
         {Grid.SetRow(child,row);Grid.SetColumn(child,column);if(child is FrameworkElement element)element.Margin=new Thickness(8,3,8,3);grid.Children.Add(child);}
         var line=new Border{BorderThickness=new Thickness(1,0,0,0)};
         line.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
-        Grid.SetColumn(line,1);Grid.SetRowSpan(line,5);grid.Children.Add(line);
+        Grid.SetColumn(line,1);Grid.SetRowSpan(line,6);grid.Children.Add(line);
         Cell(new TextBlock{Text=UiLanguage.T("Favoritenordner"),FontWeight=FontWeights.SemiBold},0,0);
         Cell(new TextBlock{Text=UiLanguage.T("Virtuelle Ordner"),FontWeight=FontWeights.SemiBold},0,2);
         RadioButton[] Choices(Panel target,string group,string selected,(string Value,string Label)[] items)
@@ -254,6 +254,11 @@ public partial class MainWindow
         }
         var (placements,pathBox)=Placement(0,"FavoritePlacement",_appearance.FavoriteFolderPlacement,_appearance.FavoriteFolderCustomRoot);
         var (virtualPlacements,virtualPathBox)=Placement(2,"VirtualPlacement",_appearance.VirtualFolderPlacement,_appearance.VirtualFolderCustomRoot);
+        var removal=new StackPanel();
+        removal.Children.Add(new TextBlock{Text=UiLanguage.T("Bilder löschen"),Margin=new Thickness(0,0,0,3)});
+        var removalChoices=Choices(removal,"VirtualImageDeletion",_appearance.ConfirmVirtualImageDeletion?"Confirm":"Direct",
+            new[]{("Confirm","Mit Rückfrage"),("Direct","Ohne Rückfrage")});
+        Cell(removal,5,2);
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         var ok=new Button{Content=UiLanguage.T("Speichern"),IsDefault=true,MinWidth=90,Margin=new Thickness(0,0,6,0)};
         var cancel=new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=90};
@@ -329,6 +334,7 @@ public partial class MainWindow
         bool treeChanged=enable!=_appearance.VirtualFoldersEnabled;
         bool leftVirtual=!enable&&VirtualCollectionActive;
         _appearance.VirtualFoldersEnabled=enable;
+        _appearance.ConfirmVirtualImageDeletion=removalChoices[0].IsChecked==true;
         _appearance.VirtualFolderPlacement=(string)virtualPlacements.Single(button=>button.IsChecked==true).Tag;
         _appearance.VirtualFolderSuffix=virtualSuffix.Text;
         _appearance.VirtualFolderCustomRoot=virtualPathBox.Text;

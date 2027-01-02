@@ -176,7 +176,7 @@ internal static class FolderPathDisplayFlow
             using(var doc=System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(personal,"appearance.json"))))
             {
                 var value=doc.RootElement;
-                foreach(var name in new[]{"HideCollapsedFolders","HideCollapsedInFlatView","ShowThumbnailShadows","AnimatedGifs","GroupFaceReview","GedcomFitToScreen","DynamicGalleryScrolling"})
+                foreach(var name in new[]{"HideCollapsedFolders","HideCollapsedInFlatView","ShowThumbnailShadows","AnimatedGifs","GroupFaceReview","GedcomFitToScreen","DynamicGalleryScrolling","ConfirmVirtualImageDeletion"})
                     if(!value.GetProperty(name).GetBoolean())throw new Exception("New profile default not enabled: "+name);
                 if(value.GetProperty("ThumbnailShadowStrength").GetString()!="Normal"||
                     value.GetProperty("VirtualFolderDisplayMode").GetString()!="Top")

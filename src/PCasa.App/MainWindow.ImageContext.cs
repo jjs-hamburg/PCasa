@@ -21,8 +21,9 @@ public partial class MainWindow
         object? sender, BrowseImageClickedEventArgs e)
     {
         if (_viewerOpen) return;
+        if(e.SectionId is long section)ActivateGallerySection(section);
         if (!(_manualFaceReviewImages is not null?_manualPhotoSelection:_selectedImageIds).Contains(e.ImageId))
-            BrowseSurface_ImageClicked(sender, new BrowseImageClickedEventArgs(e.ImageId, ModifierKeys.None));
+            BrowseSurface_ImageClicked(sender, new BrowseImageClickedEventArgs(e.ImageId, ModifierKeys.None,sectionId:e.SectionId));
 
         var id = e.ImageId;
         var menu = new ContextMenu { PlacementTarget = BrowseSurface, Placement = PlacementMode.MousePoint };
@@ -187,8 +188,17 @@ public partial class MainWindow
             _ = EnableImageRenameIfAvailableAsync(menu, rename, id);
         }
         AddContextAction(menu, "Duplizieren", () => DuplicateImage(id));
-        if (_virtualFolderId is null && !IsDuplicateAttribute(CurrentAttributeFilter))
-            AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync("GalleryContextMenu"));
+        var deleteScope=ResolveVirtualDeleteScope(e.SectionId);
+        if(deleteScope is not null||!IsDuplicateAttribute(CurrentAttributeFilter))
+        {
+            var delete=new MenuItem
+            {
+                Header=UiLanguage.T(deleteScope is null?"Löschen":"Löschen (aus virtuellem Ordner)"),
+                IsEnabled=thumbnailIds.Length>0
+            };
+            delete.Click+=(_,_)=>_=DeleteSelectionAsync("GalleryContextMenu",thumbnailIds,null,deleteScope);
+            menu.Items.Add(delete);
+        }
         menu.IsOpen = true;
     }
 
