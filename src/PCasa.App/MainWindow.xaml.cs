@@ -88,6 +88,8 @@ public partial class MainWindow : Window
             _ = WarmExternalEditorIconsAsync();
             return;
         }
+        try{InitializeNewProfileDefaults(System.IO.Path.GetDirectoryName(_appearanceFile)!,PcasaDataPaths.SharedDataRoot);}
+        catch(Exception ex){PCasaDiagnostics.Write("Appearance.NewProfile",ex);}
         _database = new LocalDatabase();
         _database.Initialize();
         ReloadFavorites();

@@ -124,6 +124,44 @@ public partial class MainWindow
         public List<GpsMapProvider> GpsProviders { get; set; } = new();
     }
 
+    // Legacy JSON defaults remain unchanged, including absent keys. Only a
+    // genuinely new installation receives the new, persisted initial values.
+    private static void InitializeNewProfileDefaults(string personalRoot,string sharedRoot)
+    {
+        if(File.Exists(Path.Combine(personalRoot,"appearance.json"))||
+           File.Exists(Path.Combine(personalRoot,"ui-settings.json"))||
+           File.Exists(Path.Combine(personalRoot,"pcasa.db"))||
+           File.Exists(Path.Combine(sharedRoot,"pcasa.db")))return;
+
+        static void Seed<T>(string directory,string name,T value)
+        {
+            Directory.CreateDirectory(directory);
+            var path=Path.Combine(directory,name);
+            if(File.Exists(path))return;
+            using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write);
+            JsonSerializer.Serialize(stream,value,new JsonSerializerOptions{WriteIndented=true});
+        }
+
+        // An existing archive must never be subjected to lower retention
+        // merely because the catalog or personal appearance is missing.
+        if(!Directory.Exists(Path.Combine(sharedRoot,"Undo")))
+            Seed(sharedRoot,"undo-options.json",new UndoOptions
+            {
+                DirectoryPath=Path.Combine(sharedRoot,"Undo"),
+                MaximumVersionsPerImage=3,MaximumBytes=20L*1024*1024*1024
+            });
+        Seed(personalRoot,"slideshow-settings.json",new SlideshowSettings
+        {
+            Transition="cube",GalleryPercent=95,BorderWidth=7
+        });
+        Seed(personalRoot,"appearance.json",new AppearanceState
+        {
+            FolderSidebarWidth=250,HideCollapsedFolders=true,HideCollapsedInFlatView=true,
+            ShowThumbnailShadows=true,ThumbnailShadowStrength="Normal",AnimatedGifs=true,
+            VirtualFolderDisplayMode="Top",GroupFaceReview=true,GedcomFitToScreen=true
+        });
+    }
+
     private readonly string _appearanceFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PCasa", "appearance.json");

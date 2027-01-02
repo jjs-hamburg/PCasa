@@ -119,6 +119,7 @@ internal static class FolderPathDisplayFlow
         insert.Invoke(main,new object[]{parent,m});
         if(!parent.Items.Cast<TreeViewItem>().SequenceEqual(new[]{a,m,z}))
             throw new Exception("New physical folder was not inserted alphabetically.");
+        VerifyNewProfileDefaults();
         VerifyInlineRenameKeyboard(main);
         VerifyCustomFavoriteProjection(main);
         VerifyVirtualRootPlacement(main);
@@ -164,6 +165,42 @@ internal static class FolderPathDisplayFlow
         finally {hide.SetValue(appearance,prior);virtualId.SetValue(main,priorVirtual);favorite.SetValue(main,priorFavorite);flat.SetValue(appearance,priorFlat);collapsed.SetValue(main,priorCollapsed);}
     }
 
+    private static void VerifyNewProfileDefaults()
+    {
+        var initialize=typeof(MainWindow).GetMethod("InitializeNewProfileDefaults",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var root=Path.Combine(Path.GetTempPath(),"pcasa-defaults-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var personal=Path.Combine(root,"personal");var shared=Path.Combine(root,"shared");
+            initialize.Invoke(null,new object[]{personal,shared});
+            using(var doc=System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(personal,"appearance.json"))))
+            {
+                var value=doc.RootElement;
+                foreach(var name in new[]{"HideCollapsedFolders","HideCollapsedInFlatView","ShowThumbnailShadows","AnimatedGifs","GroupFaceReview","GedcomFitToScreen"})
+                    if(!value.GetProperty(name).GetBoolean())throw new Exception("New profile default not enabled: "+name);
+                if(value.GetProperty("ThumbnailShadowStrength").GetString()!="Normal"||
+                    value.GetProperty("VirtualFolderDisplayMode").GetString()!="Top")
+                    throw new Exception("Incorrect new appearance options.");
+            }
+            var slideshow=System.Text.Json.JsonSerializer.Deserialize<SlideshowSettings>(File.ReadAllText(Path.Combine(personal,"slideshow-settings.json")))!;
+            var undo=System.Text.Json.JsonSerializer.Deserialize<UndoOptions>(File.ReadAllText(Path.Combine(shared,"undo-options.json")))!;
+            if(slideshow.Transition!="cube"||slideshow.GalleryPercent!=95||slideshow.BorderWidth!=7||
+                undo.MaximumVersionsPerImage!=3||undo.MaximumBytes!=20L*1024*1024*1024)
+                throw new Exception("Incorrect new slideshow/Undo defaults.");
+            File.WriteAllText(Path.Combine(personal,"appearance.json"),"{}");
+            File.Delete(Path.Combine(shared,"undo-options.json"));
+            initialize.Invoke(null,new object[]{personal,shared});
+            if(File.ReadAllText(Path.Combine(personal,"appearance.json"))!="{}"||File.Exists(Path.Combine(shared,"undo-options.json")))
+                throw new Exception("Existing profile received new settings.");
+            File.Delete(Path.Combine(personal,"appearance.json"));
+            File.WriteAllText(Path.Combine(shared,"pcasa.db"),"existing");
+            initialize.Invoke(null,new object[]{personal,shared});
+            if(File.Exists(Path.Combine(personal,"appearance.json"))||File.Exists(Path.Combine(shared,"undo-options.json")))
+                throw new Exception("Existing catalog received new defaults.");
+        }
+        finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+
     private static void VerifyVirtualRootPlacement(MainWindow main)
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -173,7 +210,8 @@ internal static class FolderPathDisplayFlow
         var position=appearance.GetType().GetProperty("VirtualFolderPosition")!;
         var anchor=appearance.GetType().GetProperty("VirtualFolderAnchorPath")!;
         var placement=appearance.GetType().GetProperty("VirtualFolderAnchorPlacement")!;
-        var settings=new[]{enabled,position,anchor,placement};
+        var displayMode=appearance.GetType().GetProperty("VirtualFolderDisplayMode")!;
+        var settings=new[]{enabled,position,anchor,placement,displayMode};
         var prior=settings.Select(p=>p.GetValue(appearance)).ToArray();
         var hasFolders=type.GetField("_virtualHasFolders",flags)!;
         var hadFolders=hasFolders.GetValue(main);
@@ -216,6 +254,7 @@ internal static class FolderPathDisplayFlow
         }
         try
         {
+            displayMode.SetValue(appearance,"Free");
             Verify("Top","After",0);
             Verify("Bottom","Before",2);
             Verify("Free","Before",0);
