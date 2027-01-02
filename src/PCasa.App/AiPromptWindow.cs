@@ -97,7 +97,6 @@ internal sealed class AiPromptWindow : Window
         root.Children.Add(_models); root.Children.Add(_parameters);
         root.Children.Add(new Separator());
         }
-        root.Children.Add(_groups);
         var tools = new WrapPanel();
         tools.Children.Add(Button("+ Thema",()=>AddGroup(null)));
         tools.Children.Add(LibraryOnly?Button(UiLanguage.T("Neuer Prompt"),()=>
@@ -108,11 +107,12 @@ internal sealed class AiPromptWindow : Window
         tools.Children.Add(Button("Importieren",Import));
         tools.Children.Add(Button("Exportieren",()=>Export(_library)));
         tools.Children.Add(Button(UiLanguage.T("Standard-Prompts importieren"),()=>ImportStandardPrompts()));
-        var toolFrame=new Border{Child=tools,Margin=new Thickness(0,7,0,4),
+        var toolFrame=new Border{Name="PromptLibraryTools",Child=tools,Margin=new Thickness(0,7,0,4),
             Padding=new Thickness(3,5,3,3),BorderThickness=new Thickness(0,1,0,0)};
         toolFrame.SetResourceReference(Border.BackgroundProperty,"PcasaPanelAltBrush");
         toolFrame.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
-        bottom.Children.Add(toolFrame);
+        root.Children.Add(toolFrame);
+        root.Children.Add(_groups);
         _editor.Visibility=Visibility.Collapsed;
         AddPromptFields(_editor,_promptTitle,_description,_text,()=>_editor.Children.Add(_modeControls));
         var editorButtons=PromptSaveButtons(()=>SaveDraft(false),()=>SaveDraft(true),

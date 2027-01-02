@@ -77,6 +77,10 @@ internal static class AiDialogFlow
             var promptActions=footer.Children.OfType<WrapPanel>().Single(p=>p.Name=="PromptSaveButtons");
             if(promptActions.Children.Count!=3||promptActions.Visibility!=Visibility.Visible)
                 throw new Exception("Prompt actions not pinned outside the scrollable editor.");
+            if(groups.Parent is not StackPanel libraryPanel||
+                libraryPanel.Children.IndexOf(libraryPanel.Children.OfType<Border>().Single(b=>b.Name=="PromptLibraryTools"))>=libraryPanel.Children.IndexOf(groups)||
+                groups.Children.OfType<Button>().Any(b=>b.HorizontalContentAlignment!=HorizontalAlignment.Left))
+                throw new Exception("Library actions must precede the left-aligned group headings.");
             var dropSection=groups.Children.OfType<WrapPanel>().Single();
             if(!dropSection.AllowDrop||dropSection.Background is null)
                 throw new Exception("Prompt section does not accept drops outside tiles.");
