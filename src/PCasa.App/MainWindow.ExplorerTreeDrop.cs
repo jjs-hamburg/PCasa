@@ -111,9 +111,13 @@ public partial class MainWindow
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||RejectFaceFileOperation("ExplorerTreeDrop",target))return;
                 _dragTargetValidity.Clear();
                 if(!paths.All(path=>FolderTransferTargetAllowed(path,target,move))||files.Length>0&&!ValidDragTarget(target))return;
-                bool monitor=ValidDragTarget(target);
+                // Dropping a folder from Windows Explorer is an explicit
+                // import gesture. The transfer's existing registration and
+                // targeted scan own this obligation, even when the parent is
+                // only visible in Explorer mode. Removable-drive policy is
+                // still enforced by the durable worker.
                 foreach(var folder in folders)
-                    if(!await TransferFolderCoreAsync(folder,target,move,monitor))return;
+                    if(!await TransferFolderCoreAsync(folder,target,move,monitorTarget:true))return;
                 if(files.Length>0)
                     await TransferGalleryFilesFromAsync(files,target,move,"ExplorerTreeDrop");
             }

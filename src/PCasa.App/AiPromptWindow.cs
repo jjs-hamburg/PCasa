@@ -111,7 +111,8 @@ internal sealed class AiPromptWindow : Window
             Padding=new Thickness(3,5,3,3),BorderThickness=new Thickness(0,1,0,0)};
         toolFrame.SetResourceReference(Border.BackgroundProperty,"PcasaPanelAltBrush");
         toolFrame.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
-        root.Children.Add(toolFrame);
+        if(LibraryOnly){DockPanel.SetDock(toolFrame,Dock.Top);body.Children.Add(toolFrame);}
+        else root.Children.Add(toolFrame);
         root.Children.Add(_groups);
         _editor.Visibility=Visibility.Collapsed;
         AddPromptFields(_editor,_promptTitle,_description,_text,()=>_editor.Children.Add(_modeControls));

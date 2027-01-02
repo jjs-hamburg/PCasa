@@ -80,7 +80,11 @@ public sealed class AiImageClient(HttpClient http)
             if(job.Provider==AiProvider.Gemini&&RequiresGeminiFiles(job))
             {
                 foreach(var image in AiSeriesPlan.Images(job))
-                    uploaded.Add(await UploadGeminiFileAsync(job,key,image,token).ConfigureAwait(false));
+                {
+                    var file=await UploadGeminiFileAsync(job,key,image,token).ConfigureAwait(false);
+                    uploaded.Add(file);
+                    await WaitGeminiFileReadyAsync(job,key,file,token).ConfigureAwait(false);
+                }
             }
             using var request = job.Provider == AiProvider.OpenAI
                 ? OpenAiRequest(job, key) : GeminiRequest(job, key, uploaded);
@@ -188,7 +192,7 @@ public sealed class AiImageClient(HttpClient http)
         return request;
     }
 
-    private sealed record GeminiUpload(string Name,string Uri);
+    private sealed record GeminiUpload(string Name,string Uri,string? State);
 
     private static object GeminiPayload(AiImageRequest job,IReadOnlyList<GeminiUpload> uploaded,bool measure=false)
     {
@@ -255,7 +259,21 @@ public sealed class AiImageClient(HttpClient http)
             name[6..].Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='-'&&c!='_')||
             !Uri.TryCreate(fileUri,UriKind.Absolute,out var parsed)||parsed.Scheme!="https"||parsed.Host!=Gemini.Host)
             throw new InvalidDataException("Gemini: ungültige Dateireferenz.");
-        return new(name,fileUri);
+        return new(name,fileUri,file.TryGetProperty("state",out var state)?state.GetString():null);
+    }
+
+    private async Task WaitGeminiFileReadyAsync(AiImageRequest job,string key,GeminiUpload file,CancellationToken token)
+    {
+        var state=file.State;
+        while(state=="PROCESSING")
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1),token).ConfigureAwait(false);
+            using var request=Create(AiProvider.Gemini,key,HttpMethod.Get,file.Name);
+            using var response=await http.SendAsync(request,token).ConfigureAwait(false);
+            using var json=await ReadAsync(response,job.Provider,key,job.Model,job.Prompt,token).ConfigureAwait(false);
+            state=json.RootElement.GetProperty("state").GetString();
+        }
+        if(state is not (null or "ACTIVE"))throw new InvalidDataException("Gemini: hochgeladene Datei nicht verfügbar.");
     }
 
     private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, AiProvider provider,

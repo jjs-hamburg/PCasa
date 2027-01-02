@@ -13,7 +13,7 @@ public static class AiSeriesPlan
     public const long GeminiFileBytes=2_000_000_000;
     public const long GeminiProjectBytes=20_000_000_000;
     public static int MaxImages(AiProvider provider,string model) => provider==AiProvider.OpenAI?16:
-        model is "gemini-nano-banana-3" or "gemini-nano-banana-2.1" or "gemini-3.1-flash-image" or "gemini-3-pro-image"?14:int.MaxValue;
+        AiModelCatalog.Family(model) is "gemini-nano-banana-3" or "gemini-nano-banana-2.1" or "gemini-3.1-flash-image" or "gemini-3-pro-image"?14:int.MaxValue;
 
     public static void ValidateSelection(AiProcessingMode mode,AiProvider provider,string model,int targets,int references,bool enforceLimit=true)
     {
@@ -39,12 +39,12 @@ public static class AiSeriesPlan
 
     internal static AiImageInput[] Images(AiImageRequest job)
     {
-        if(job.Input is null)
+        if(job.Input is not { } target)
         {
             if(job.ContextImages is {Count:>0})throw new ArgumentException("Kontextbilder benötigen ein Zielbild.");
             return [];
         }
-        return new[]{job.Input}.Concat(job.ContextImages??Array.Empty<AiImageInput>()).ToArray();
+        return new[]{target}.Concat(job.ContextImages??Array.Empty<AiImageInput>()).ToArray();
     }
 
     public static void ValidateRequest(AiImageRequest job)
@@ -56,7 +56,7 @@ public static class AiSeriesPlan
         long limit=job.Provider==AiProvider.OpenAI?OpenAiImageBytes:GeminiFileBytes;
         var largest=images.Length==0?0:images.Max(i=>i.Bytes.LongLength);
         if(job.Provider==AiProvider.OpenAI?largest>=limit:largest>limit)
-            throw new AiRequestLimitException($"Anbieterlimit: Bildgröße {largest/1_000_000.0:F2} MB, Dateilimit {limit/1_000_000} MB.");
+            throw new AiRequestLimitException($"Anbieterlimit: Bildgröße {largest/1_000_000.0:F2} MB, Dateilimit {(job.Provider==AiProvider.OpenAI?"unter ":"")}{limit/1_000_000} MB.");
         if(job.Provider==AiProvider.Gemini&&images.Sum(i=>i.Bytes.LongLength)>GeminiProjectBytes)
             throw new AiRequestLimitException("Die Bilddaten überschreiten das Gemini-Dateispeicherlimit von 20 GB pro Projekt.");
     }
@@ -84,7 +84,7 @@ public static class AiSeriesPlan
                 ValidateRequest(ForTarget(template,mode,prefix,0,references));
                 return (count,reason);
             }
-            catch(AiRequestLimitException ex){reason??=ex.Message;}
+            catch(AiRequestLimitException ex){reason=ex.Message;}
         }
         return (0,reason);
     }

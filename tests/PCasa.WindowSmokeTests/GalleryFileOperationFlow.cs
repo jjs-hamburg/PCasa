@@ -1529,6 +1529,66 @@ internal static class GalleryFileOperationFlow
             }
             Console.WriteLine("PASS: External copy retains preview, selects new identity, and still allows deliberate gallery return after acceptance.");
 
+            // Simulate two paid AI results already reviewed and confirmed.
+            // Hold the first real durable executor while both admissions
+            // finish; gallery interaction cannot depend on disk publication.
+            mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
+            var aiTemp=Path.Combine(Path.GetTempPath(),"pcasa-series-save-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(aiTemp);
+            using(var releaseAi=new ManualResetEventSlim(false))
+            using(var enteredAi=new ManualResetEventSlim(false))
+            {
+                var recipeType=mainType.GetNestedType("ExternalCommitRecipe",BindingFlags.NonPublic)!;
+                var admitAi=mainType.GetMethod("AdmitGalleryAiSaveAsync",privateInstance)!;
+                var firstKey="external:commit:"+Guid.NewGuid().ToString("N");
+                var secondKey="external:commit:"+Guid.NewGuid().ToString("N");
+                var firstTarget=Path.Combine(Path.GetDirectoryName(expectedEditCopy)!,"series-background-1.jpg");
+                var secondTarget=Path.Combine(Path.GetDirectoryName(expectedEditCopy)!,"series-background-2.jpg");
+                Task Admit(string key,string target,int ordinal)
+                {
+                    var resultDirectory=Path.Combine(aiTemp,ordinal.ToString());
+                    Directory.CreateDirectory(resultDirectory);
+                    var result=Path.Combine(resultDirectory,"result.jpg");
+                    WriteJpeg(result);
+                    var stamp=new FileInfo(result);
+                    var snapshot=new ExternalEditSnapshot(Guid.NewGuid(),expectedEditCopy,result,"",0,
+                        DateTime.UtcNow,DateTime.UtcNow,[]){GeneratedImage=true};
+                    var recipe=System.Text.Json.JsonSerializer.Deserialize(System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        ImageId=CatalogIdAt(db,expectedEditCopy),Snapshot=snapshot,Decision=ExternalEditDecision.SaveCopy,
+                        ResultPath=result,ResultSize=stamp.Length,ResultWriteUtc=stamp.LastWriteTimeUtc,
+                        InternalSteps=Array.Empty<PhotoEditStep>(),StagedPath=result,ChosenTarget=target,AiModel="test",AiPrompt="test"
+                    }),recipeType)!;
+                    return (Task)admitAi.Invoke(window,[recipe,key])!;
+                }
+                void BlockAi(SchedulerJobSnapshot state)
+                {
+                    if(state.Key!=firstKey||state.Total!=100||state.Processed!=0)return;
+                    enteredAi.Set();releaseAi.Wait(TimeSpan.FromSeconds(35));
+                }
+                scheduler.ProgressChanged+=BlockAi;
+                try
+                {
+                    var first=Admit(firstKey,firstTarget,1);
+                    Until(window,()=>first.IsCompleted&&enteredAi.IsSet,"AI copy admission waited for disk publication.");
+                    first.GetAwaiter().GetResult();
+                    var second=Admit(secondKey,secondTarget,2);
+                    Until(window,()=>second.IsCompleted,"Second AI copy admission waited for the first disk write.");
+                    second.GetAwaiter().GetResult();
+                    if(!window.IsEnabled||File.Exists(firstTarget)||File.Exists(secondTarget)||
+                        !DurablePackageJournal.OpenExisting(db).Pending().Any(row=>row.Key==secondKey))
+                        throw new Exception("AI series save did not leave gallery interactive and both writes journaled.");
+                    releaseAi.Set();
+                    Until(window,()=>CatalogContains(db,firstTarget)&&CatalogContains(db,secondTarget),"AI series copies were not catalogued.");
+                }
+                finally
+                {
+                    releaseAi.Set();scheduler.ProgressChanged-=BlockAi;
+                    if(Directory.Exists(aiTemp))Directory.Delete(aiTemp,true);
+                }
+            }
+            Console.WriteLine("PASS: AI series admissions return while the background executor is blocked.");
+
             // A real directory outside the monitored root must be a valid
             // copy destination without being added to the catalog.
             var outside=root+"-outside";
@@ -1618,6 +1678,36 @@ internal static class GalleryFileOperationFlow
                     !Directory.Exists(physicalRenamed)||CountInRoot(db,outside)!=0)
                     throw new Exception("Physical create/rename changed the catalog or failed.");
                 Console.WriteLine("PASS: Physical-only folder creation and rename.");
+
+                // Native Explorer imports into an unmonitored destination
+                // must register and recursively index the new folder as part
+                // of the existing transfer recipe (copy and move).
+                var explorerAdmission=mainType.GetMethod("AdmitExplorerTreeDropAsync",privateInstance)!;
+                foreach(bool move in new[]{false,true})
+                {
+                    var source=Path.Combine(outside,move?"external-move-import":"external-copy-import");
+                    var parent=Path.Combine(outside,"external-import-parent");
+                    Directory.CreateDirectory(Path.Combine(source,"nested"));
+                    Directory.CreateDirectory(parent);
+                    WriteJpeg(Path.Combine(source,"root.jpg"));WriteJpeg(Path.Combine(source,"nested","child.jpg"));
+                    var target=Path.Combine(parent,Path.GetFileName(source));
+                    var effect=move?DragDropEffects.Move:DragDropEffects.Copy;
+                    try
+                    {
+                        var importing=(Task)explorerAdmission.Invoke(window,new object[]{new[]{source},parent,effect,effect,false,new TreeViewItem()})!;
+                        Until(window,()=>importing.IsCompleted,"Explorer folder import did not complete.");
+                        importing.GetAwaiter().GetResult();
+                        if(!CatalogContains(db,Path.Combine(target,"root.jpg"))||
+                            !CatalogContains(db,Path.Combine(target,"nested","child.jpg"))||Directory.Exists(source)==move)
+                            throw new Exception("Explorer drop failed to import the complete destination subtree.");
+                    }
+                    finally
+                    {
+                        foreach(var registered in folderRepo.GetAll().Where(item=>string.Equals(item.LocalPath,target,StringComparison.OrdinalIgnoreCase)).ToArray())
+                            folderRepo.Remove(registered.Id);
+                    }
+                }
+                Console.WriteLine("PASS: Native Explorer copy and move immediately import nested photos.");
 
                 var sourceAlbum=Path.Combine(root,"registered-move-test");
                 Directory.CreateDirectory(sourceAlbum);

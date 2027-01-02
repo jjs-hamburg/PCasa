@@ -101,6 +101,9 @@ internal static class AiDialogFlow
             if(dialogType.GetField("_client",instance)!.GetValue(standalone) is not null||
                 ((Button)dialogType.GetField("_execute",instance)!.GetValue(standalone)!).Parent is not null)
                 throw new Exception("Standalone editor contains API or execution controls.");
+            var standaloneBody=((Grid)standalone.Content).Children.OfType<DockPanel>().Single();
+            var management=standaloneBody.Children.OfType<Border>().Single(b=>b.Name=="PromptLibraryTools");
+            if(DockPanel.GetDock(management)!=Dock.Top)throw new Exception("Standalone management toolbar must remain visible above scrolling groups.");
             var groups=(StackPanel)dialogType.GetField("_groups",instance)!.GetValue(standalone)!;
             var tile=groups.Children.OfType<WrapPanel>().SelectMany(row=>row.Children.OfType<PcasaCapsuleButton>()).Single();
             tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

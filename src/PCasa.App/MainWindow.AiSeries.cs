@@ -24,7 +24,7 @@ public partial class MainWindow
         var reviews=new List<ExternalEditReview>();
         Window? progressWindow=null;
         using var cancel=new CancellationTokenSource();
-        bool finished=false;
+        bool finished=false,bulkAdmissionPending=false;
         try
         {
             var images=await Task.Run(()=>
@@ -124,7 +124,8 @@ public partial class MainWindow
                         token.ThrowIfCancellationRequested();
                         var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(progressWindow!,
                             $"{reason}\n\nVon den {paths.Length} ausgewählten Bildern müssen die letzten {paths.Length-runCount} Bilder weggelassen werden.\nMöchten Sie die ersten {runCount} Bilder verarbeiten?",
-                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning));
+                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No,
+                            new Dictionary<MessageBoxResult,string>{[MessageBoxResult.Yes]="Verarbeiten",[MessageBoxResult.No]="Abbrechen"}));
                         if(answer!=MessageBoxResult.Yes){declined=true;return;}
                     }
                     for(int i=0;i<runCount;i++)
@@ -188,7 +189,7 @@ public partial class MainWindow
             // Do not discard already-paid results after a cancellation or later
             // error. The user can individually approve or reject each one.
             var protectedPaths=paths.Concat(references).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int saved=0,discarded=0;
+            int admitted=0,discarded=0;
             ExternalEditDecision? bulkDecision=null;
             RawOutputTarget[]? bulkPlan=null;
             int bulkStart=0;
@@ -216,6 +217,9 @@ public partial class MainWindow
                         else if(remaining.Any(r=>ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!))&&
                             !ConfirmAiFormatConversion())continue;
                         bulkStart=index;bulkDecision=decision;
+                        // A close request may run only after the remaining
+                        // confirmed decisions have been handed to the journal.
+                        bulkAdmissionPending=true;_cropSavePending=true;
                     }
                     var source=review.ResultPath!;
                     string? target=review.Snapshot.OriginalPath;
@@ -242,22 +246,22 @@ public partial class MainWindow
                         AiModel:template.Model,AiPrompt:template.Prompt,AiPromptTitle:selected.PromptTitle);
                     var saveKey="external:commit:"+review.Snapshot.Id.ToString("N");
                     _cropSavePending=true;
-                    Task accepted;
-                    try{accepted=await ClaimAndAdmitExternalResultAsync(recipe,saveKey,true);}
-                    finally{_cropSavePending=false;ReplayCloseAfterEditAdmission();}
-                    // The durable journal now owns the independent result.
-                    TryDeleteAiDirectory(review.Snapshot.DirectoryPath);
-                    IsEnabled=false;
-                    try{await accepted;}
-                    finally{IsEnabled=true;}
-                    protectedPaths.Add(target!);saved++;
+                    try
+                    {
+                        await AdmitGalleryAiSaveAsync(recipe,saveKey);
+                        protectedPaths.Add(target!);admitted++;
+                    }
+                    finally
+                    {
+                        if(!bulkAdmissionPending){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
+                    }
                     break;
                 }
             }
             ReviewEnded:
             if(Directory.Exists(directory)&&!Directory.EnumerateFileSystemEntries(directory).Any())Directory.Delete(directory);
             var cost=reviews.All(r=>r.Ai?.Cost is not null)?$"Verbrauch ca. {reviews.Sum(r=>r.Ai!.Cost!.Value):F5} USD":"Verbrauch nicht vollständig ermittelbar";
-            StatusText.Text=$"KI · {saved} gespeichert, {discarded} verworfen · {cost}";
+            StatusText.Text=$"KI · {admitted} Speicheraufträge übergeben, {discarded} verworfen · {cost}";
             if(Directory.Exists(directory))
                 PcasaDialog.Show(this,"Noch nicht entschiedene KI-Ergebnisse bleiben lokal erhalten:\n"+directory,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Information);
         }
@@ -270,6 +274,35 @@ public partial class MainWindow
         {
             finished=true;progressWindow?.Close();
             IsEnabled=true;_aiBusy=false;
+            if(bulkAdmissionPending){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
+        }
+    }
+
+    private async Task AdmitGalleryAiSaveAsync(ExternalCommitRecipe recipe,string key)
+    {
+        var accepted=await ClaimAndAdmitExternalResultAsync(recipe,key,true);
+        bool ownsPending=ExternalSaveBlocksImage(recipe.Decision,recipe.ImageId,recipe.ImageId)&&
+            _pendingEditImageIds.Add(recipe.ImageId);
+        // Admission, not NAS publication, is the ownership boundary. The
+        // existing recipe publishes each result, catalog delta and thumbnail.
+        _=ObserveGalleryAiSaveAsync(accepted,key,recipe.ImageId,ownsPending);
+        await Task.Run(()=>TryDeleteAiDirectory(recipe.Snapshot.DirectoryPath));
+        _taskManagerWindow?.RequestRefresh();
+    }
+
+    private async Task ObserveGalleryAiSaveAsync(Task completion,string key,long imageId,bool ownsPendingImage)
+    {
+        try{await completion;}
+        catch(OperationCanceledException){} // journal retains unresolved writes
+        catch(Exception ex){PCasaDiagnostics.Write("AI.SeriesSave."+key,ex);}
+        finally
+        {
+            if(ownsPendingImage)_pendingEditImageIds.Remove(imageId);
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+            {
+                _taskManagerWindow?.RequestRefresh();
+                if(_viewerOpen)UpdateEditControls();
+            }
         }
     }
 
