@@ -1569,12 +1569,12 @@ internal static class GalleryFileOperationFlow
                 scheduler.ProgressChanged+=BlockAi;
                 try
                 {
-                    var first=Admit(firstKey,firstTarget,1);
-                    Until(window,()=>first.IsCompleted&&enteredAi.IsSet,"AI copy admission waited for disk publication.");
-                    first.GetAwaiter().GetResult();
-                    var second=Admit(secondKey,secondTarget,2);
-                    Until(window,()=>second.IsCompleted,"Second AI copy admission waited for the first disk write.");
-                    second.GetAwaiter().GetResult();
+                    var firstAiAdmission=Admit(firstKey,firstTarget,1);
+                    Until(window,()=>firstAiAdmission.IsCompleted&&enteredAi.IsSet,"AI copy admission waited for disk publication.");
+                    firstAiAdmission.GetAwaiter().GetResult();
+                    var secondAiAdmission=Admit(secondKey,secondTarget,2);
+                    Until(window,()=>secondAiAdmission.IsCompleted,"Second AI copy admission waited for the first disk write.");
+                    secondAiAdmission.GetAwaiter().GetResult();
                     if(!window.IsEnabled||File.Exists(firstTarget)||File.Exists(secondTarget)||
                         !DurablePackageJournal.OpenExisting(db).Pending().Any(row=>row.Key==secondKey))
                         throw new Exception("AI series save did not leave gallery interactive and both writes journaled.");

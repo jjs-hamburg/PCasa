@@ -248,7 +248,7 @@ internal static class AiIntegrationTests
             {
                 uploads++;
                 if(request.Content!.Headers.ContentLength!=AiSeriesPlan.OpenAiImageBytes)throw new Exception("Files API upload size mismatch.");
-                return Reply($$"""{"file":{"name":"files/f{{uploads}}","uri":"https://generativelanguage.googleapis.com/v1beta/files/f{{uploads}}"}}""");
+                return Reply(System.Text.Json.JsonSerializer.Serialize(new {file=new {name=$"files/f{uploads}",uri=$"https://generativelanguage.googleapis.com/v1beta/files/f{uploads}"}}));
             }
             if(request.Method==HttpMethod.Delete){deleted++;return Reply("{}");}
             var body=await request.Content!.ReadAsStringAsync();
