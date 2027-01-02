@@ -16,7 +16,7 @@ public sealed record AppearanceDialogValues(
     string Theme, string Background, string? Texture,
     string FolderStatus, bool RestorePosition, bool HideCollapsed,
     bool HideCollapsedInFlat, bool FileNames, bool BoldFileNames, bool Icons, bool Shadows,
-    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false, bool PngPattern=false, bool AnimatedGifs=false);
+    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false, bool PngPattern=false, bool AnimatedGifs=false, bool DynamicGalleryScrolling=true);
 
 public sealed class AppearanceSettingsWindow : Window
 {
@@ -37,6 +37,7 @@ public sealed class AppearanceSettingsWindow : Window
     public event Action<AppearanceDialogValues>? PreviewChanged;
     public event Action<AppearanceDialogValues>? ApplyRequested;
     public CheckBox TooltipsCheck { get; } = new();
+    public CheckBox DynamicGalleryScrollingCheck { get; } = new();
     public Button ConfirmButton { get; } = new();
     public Button CancelButton { get; } = new();
 
@@ -184,12 +185,13 @@ public sealed class AppearanceSettingsWindow : Window
         Radio(captionRow, "caption", "14", "Sehr groß (14)", values.CaptionSize.ToString());
         names.Children.Add(captionRow);
 
+        var sequence = Section(left, "Bildfolge (Betrachter / Slideshow)");
+        var seqRow = new StackPanel { Orientation = Orientation.Horizontal };
+        Radio(seqRow, "sequence", "CurrentFolder", "Aktueller Ordner", values.SequenceScope);
+        Radio(seqRow, "sequence", "Gallery", "Galerieansicht", values.SequenceScope);
+        sequence.Children.Add(seqRow);
+
         var options = Section(right, "Galerieoptionen");
-        options.Children.Add(new TextBlock{Text=UiLanguage.T("Transparente PNGs"),Margin=new Thickness(0,0,0,2)});
-        var pngRow=new StackPanel{Orientation=Orientation.Horizontal};
-        Radio(pngRow,"png","Transparent","Transparent",values.PngPattern?"Pattern":"Transparent");
-        Radio(pngRow,"png","Pattern","Muster",values.PngPattern?"Pattern":"Transparent");
-        options.Children.Add(pngRow);
         AddCheck(options, RestorePositionCheck, "Galerieposition beim Start wiederherstellen", values.RestorePosition);
         AddCheck(options, HideCollapsedCheck, "Eingeklappte Ordner in Galerie ausblenden", values.HideCollapsed);
         AddCheck(options, HideCollapsedInFlatCheck, "Eingeklappte Ordner in flacher Ansicht ausblenden", values.HideCollapsedInFlat);
@@ -204,18 +206,35 @@ public sealed class AppearanceSettingsWindow : Window
         AddCheck(options, IconsCheck, "GPS-, Tag- und RAW-Symbole", values.Icons);
         AddCheck(options, AnimatedGifsCheck, "Animierte GIFs in Galerie", values.AnimatedGifs);
         AddCheck(options, TooltipsCheck, "Tooltips", values.Tooltips);
-        options.Children.Add(new TextBlock{Text=UiLanguage.T("Mausrad in der Einzelbildansicht"),
-            Margin=new Thickness(0,6,0,2)});
-        Radio(options,"viewerwheel","Zoom","Bild zoomen",values.WheelNavigates?"Navigate":"Zoom");
-        Radio(options,"viewerwheel","Navigate","Zwischen Bildern wechseln",values.WheelNavigates?"Navigate":"Zoom");
+        options.Children.Add(new TextBlock{Text=UiLanguage.T("Transparente PNGs"),Margin=new Thickness(0,4,0,2)});
+        var pngRow=new StackPanel{Orientation=Orientation.Horizontal};
+        Radio(pngRow,"png","Transparent","Transparent",values.PngPattern?"Pattern":"Transparent");
+        Radio(pngRow,"png","Pattern","Muster",values.PngPattern?"Pattern":"Transparent");
+        options.Children.Add(pngRow);
+        options.Children.Add(new TextBlock
+        {
+            Text = UiLanguage.T("Mausrad"), FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 6, 0, 2)
+        });
+        var galleryWheel = new WrapPanel { Orientation = Orientation.Horizontal };
+        galleryWheel.Children.Add(new TextBlock
+        {
+            Text = UiLanguage.T("Galerie"), Margin = new Thickness(0, 0, 12, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        AddCheck(galleryWheel, DynamicGalleryScrollingCheck,
+            "Dynamisches Scrollen", values.DynamicGalleryScrolling);
+        options.Children.Add(galleryWheel);
+        options.Children.Add(new TextBlock
+        {
+            Text = UiLanguage.T("Einzelbild"), Margin = new Thickness(0, 3, 0, 0)
+        });
+        var viewerWheel = new WrapPanel { Orientation = Orientation.Horizontal };
+        Radio(viewerWheel,"viewerwheel","Zoom","Bild zoomen",values.WheelNavigates?"Navigate":"Zoom");
+        Radio(viewerWheel,"viewerwheel","Navigate","Zwischen Bildern wechseln",values.WheelNavigates?"Navigate":"Zoom");
+        options.Children.Add(viewerWheel);
         options.Children.Add(new TextBlock{Text=UiLanguage.T("Strg + Mausrad kehrt die Funktion um."),
             FontSize=11,TextWrapping=TextWrapping.Wrap});
-
-        var sequence = Section(right, "Bildfolge (Betrachter / Slideshow)");
-        var seqRow = new StackPanel { Orientation = Orientation.Horizontal };
-        Radio(seqRow, "sequence", "CurrentFolder", "Aktueller Ordner", values.SequenceScope);
-        Radio(seqRow, "sequence", "Gallery", "Galerieansicht", values.SequenceScope);
-        sequence.Children.Add(seqRow);
 
         var folder = Section(right, "Ordnerstatus");
         var statusRow = new WrapPanel { Orientation = Orientation.Horizontal };
@@ -348,7 +367,7 @@ public sealed class AppearanceSettingsWindow : Window
             IsChecked = value == selected,
             Tag = value,
             FontSize = 12, MinHeight = 25,
-            Margin = group is "caption" or "sequence" or "theme" or "status"
+            Margin = group is "caption" or "sequence" or "theme" or "status" or "viewerwheel" or "png"
                 ? new Thickness(0, 0, 12, 0) : new Thickness(0, 0, 0, 0),
             VerticalContentAlignment = VerticalAlignment.Center
         };
@@ -462,6 +481,7 @@ public sealed class AppearanceSettingsWindow : Window
         AnimatedGifsCheck.IsChecked = false;
         _choices["shadow:Aus"].IsChecked = true;
         TooltipsCheck.IsChecked = true;
+        DynamicGalleryScrollingCheck.IsChecked = true;
     }
 
     private void Accept()
@@ -512,6 +532,7 @@ public sealed class AppearanceSettingsWindow : Window
             Choice("sequence", "CurrentFolder", "Gallery"),
             int.Parse(Choice("caption", "10", "12", "14")),
             Choice("shadow", "Aus", "Dezent", "Normal", "Stark"),
-            Choice("viewerwheel","Zoom","Navigate")=="Navigate",Choice("png","Transparent","Pattern")=="Pattern",AnimatedGifsCheck.IsChecked==true);
+            Choice("viewerwheel","Zoom","Navigate")=="Navigate",Choice("png","Transparent","Pattern")=="Pattern",AnimatedGifsCheck.IsChecked==true,
+            DynamicGalleryScrollingCheck.IsChecked==true);
     }
 }

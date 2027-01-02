@@ -58,6 +58,18 @@ public partial class MainWindow : Window
         _viewerSettings = host?._viewerSettings ?? PhotoViewerSettings.Load();
         if (host is null) ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
+        // Direct interaction always overrides any wheel inertia. The
+        // scrollbar owns the animation, never the navigation or selection.
+        PreviewMouseDown += (_, _) => PicasaGalleryScrollBar.StopWheelMotion();
+        AddHandler(System.Windows.Input.Keyboard.PreviewKeyDownEvent,
+            new System.Windows.Input.KeyEventHandler((_, _) => PicasaGalleryScrollBar.StopWheelMotion()), true);
+        PreviewTouchDown += (_, _) => PicasaGalleryScrollBar.StopWheelMotion();
+        Deactivated += (_, _) => PicasaGalleryScrollBar.StopWheelMotion();
+        BrowseScrollViewer.IsVisibleChanged += (_, _) =>
+        {
+            if (!BrowseScrollViewer.IsVisible) PicasaGalleryScrollBar.StopMotion();
+        };
+        Closing += (_, _) => PicasaGalleryScrollBar.StopMotion();
         BrowseSurface.SetDerivationIconOptions(_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
         InitializeGpsClipboard();
         // Handle the tunneling gesture before ListBoxItem consumes it.

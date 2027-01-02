@@ -29,6 +29,9 @@ public sealed class PicasaGalleryScrollBar : UserControl
     private double _pageTarget;
     private double _pageElapsed;
     private bool _paging;
+    private readonly GalleryWheelMotion _wheel = new();
+    private double? _wheelTarget;
+    private long _wheelTargetIssued;
     private long _lastTick;
     private const double AnimationSeconds = 0.27;
     // Fine control near center; full speed requires deliberate travel.
@@ -207,7 +210,77 @@ public sealed class PicasaGalleryScrollBar : UserControl
         _dragging = false;
         _dragDisplacement = 0;
         _gripOffset.Y = 0;
-        _clock.Stop();
+        StopWheelMotion();
+    }
+
+    public void StopWheelMotion()
+    {
+        _wheel.Stop();
+        _wheelTarget = null;
+        if (!_paging && !_dragging) _clock.Stop();
+    }
+
+    // Wheel, page buttons and grip share one clock and one ScrollViewer.
+    // The disabled option retains the previous exact 96px/notch behaviour.
+    public void ScrollWheel(int delta, bool enabled)
+    {
+        if (_viewer is null || delta == 0) return;
+        if (!enabled)
+        {
+            StopMotion();
+            ScrollBy(-delta / 120d * GalleryWheelMotion.PixelsPerNotch);
+            return;
+        }
+        if (_paging || _dragging) StopMotion();
+        if (!TryScrollTarget(_viewer.VerticalOffset, _viewer.ScrollableHeight,
+                -delta / 120d * GalleryWheelMotion.PixelsPerNotch, out _))
+        {
+            StopWheelMotion();
+            return;
+        }
+        UserScrollStarting?.Invoke();
+        var wasMoving = _wheel.IsMoving;
+        _wheel.AddImpulse(delta, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+        if (!wasMoving)
+        {
+            StartClock();
+            AdvanceWheel(0.016); // immediate response even before the first timer tick
+        }
+    }
+
+    public void ObserveScrollChanged(ScrollChangedEventArgs e)
+    {
+        if (!_wheel.IsMoving) return;
+        if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0 ||
+            (e.VerticalChange != 0 && (_wheelTarget is not double expected ||
+                Math.Abs(e.VerticalOffset - expected) > 0.5)))
+            StopWheelMotion(); // geometry or other navigation owns the offset
+        else if (_wheelTarget is double target && Math.Abs(e.VerticalOffset - target) <= 0.5)
+            _wheelTarget = null;
+    }
+
+    private void AdvanceWheel(double dt)
+    {
+        if (_viewer is null || !_viewer.IsVisible || !_viewer.IsHitTestVisible)
+        {
+            StopWheelMotion();
+            return;
+        }
+        // Don't queue a second scroll while WPF is still applying the first.
+        if (_wheelTarget is double pending && Math.Abs(_viewer.VerticalOffset - pending) > 0.5)
+        {
+            if (Stopwatch.GetElapsedTime(_wheelTargetIssued).TotalMilliseconds > 200)
+                StopWheelMotion();
+            return;
+        }
+        var target = _wheel.Advance(_viewer.VerticalOffset, _viewer.ScrollableHeight, dt);
+        if (target != _viewer.VerticalOffset)
+        {
+            _wheelTarget = target;
+            _wheelTargetIssued = Stopwatch.GetTimestamp();
+            _viewer.ScrollToVerticalOffset(target);
+        }
+        if (!_wheel.IsMoving) StopWheelMotion();
     }
 
     private void MoveLines(int direction)
@@ -329,6 +402,10 @@ public sealed class PicasaGalleryScrollBar : UserControl
             var pixelsPerSecond = SpeedPixelsPerSecond(distance,
                 _viewer.ViewportHeight, _viewer.ScrollableHeight);
             ScrollBy(Math.Sign(distance) * pixelsPerSecond * dt);
+        }
+        else if (_wheel.IsMoving)
+        {
+            AdvanceWheel(dt);
         }
         else if (_paging)
         {

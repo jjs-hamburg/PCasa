@@ -220,7 +220,7 @@ public partial class MainWindow
 
     private void RegisterGalleryUserScroll()
     {
-        MarkExplicitGalleryNavigation();
+        MarkGalleryNavigationCore(null);
         PublishDeferredScanGallery();
     }
 
@@ -252,6 +252,12 @@ public partial class MainWindow
     }
 
     private void MarkExplicitGalleryNavigation(long? folderId = null)
+    {
+        PicasaGalleryScrollBar.StopWheelMotion();
+        MarkGalleryNavigationCore(folderId);
+    }
+
+    private void MarkGalleryNavigationCore(long? folderId)
     {
         _explicitGalleryNavigationVersion++;
         RemoveStartupViewport();
@@ -290,6 +296,7 @@ public partial class MainWindow
     {
         // The hidden viewer must not let a scan replace its opening location
         // with the current pixel row as new photos are inserted above it.
+        PicasaGalleryScrollBar.StopWheelMotion();
         if (_viewerOpen && _viewerOpeningGalleryAnchor is { } viewerAnchor)
             anchor = viewerAnchor;
         // The first index publication starts with the gallery at image zero.

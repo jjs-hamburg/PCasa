@@ -13,5 +13,5 @@ public partial class MainWindow
         PicasaGalleryScrollBar.UserScrollStarting += GalleryScrollbar_UserScrollStarting;
     }
     private void GalleryScrollbar_UserScrollStarting()
-        => MarkExplicitGalleryNavigation();
+        => MarkGalleryNavigationCore(null);
 }

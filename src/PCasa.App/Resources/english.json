@@ -1540,6 +1540,8 @@
   "{0:N0} übersprungen": "{0:N0} skipped",
   "Bilder verschieben": "Move images",
   "Bilder kopieren": "Copy images",
+  "Mausrad": "Mouse wheel",
+  "Dynamisches Scrollen": "Dynamic scrolling",
   "Mausrad in der Einzelbildansicht": "Mouse wheel in single-photo view",
   "Strg + Mausrad kehrt die Funktion um.": "Ctrl + mouse wheel reverses the action.",
   "{0:N0} Bilder ausgewählt": "{0:N0} photos selected",

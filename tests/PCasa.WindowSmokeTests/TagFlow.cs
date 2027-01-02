@@ -299,7 +299,7 @@ internal static class TagFlow
                 System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Instance)!;
             Until(window, () => galleryPublished.GetValue(window) is true &&
-                pendingAnchorField.GetValue(window) is null &&
+                scroller.IsHitTestVisible && pendingAnchorField.GetValue(window) is null &&
                 restoringAnchorField.GetValue(window) is false,
                 "Gallery startup and queued thumbnail reflow did not settle.");
             scroller.ScrollToVerticalOffset(0);
@@ -357,6 +357,32 @@ internal static class TagFlow
                 Wheel(120);
                 Until(window, () => scroller.VerticalOffset < scroller.ScrollableHeight - 0.01,
                     "Gallery did not accept immediate reversal at its bottom.");
+
+                picasaBar.StopMotion();
+                if (scroller.ScrollableHeight > 200)
+                {
+                    scroller.ScrollToTop();
+                    Until(window, () => scroller.VerticalOffset <= 0.01,
+                        "Wheel test could not reach gallery top.");
+                    Wheel(-120);
+                    Until(window, () => Math.Abs(scroller.VerticalOffset - 96) < 1,
+                        "Dynamic wheel did not complete its 96px single-notch ease-out.");
+                    picasaBar.StopMotion();
+                    scroller.ScrollToTop();
+                    Until(window, () => scroller.VerticalOffset <= 0.01,
+                        "Legacy wheel test could not reach gallery top.");
+                    picasaBar.ScrollWheel(-120, false);
+                    Until(window, () => Math.Abs(scroller.VerticalOffset - 96) < 0.01,
+                        "Disabled dynamic scrolling no longer moves exactly 96px.");
+                    // An explicit new destination must stop the pending tail.
+                    Wheel(-120);
+                    typeof(MainWindow).GetMethod("MarkExplicitGalleryNavigation",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(window, new object?[] { null });
+                    scroller.ScrollToTop();
+                    Until(window, () => scroller.VerticalOffset <= 0.01,
+                        "Wheel cancellation did not release the explicit destination.");
+                }
 
                 // Start the independent animated-page probe at the actual top.
                 scroller.ScrollToVerticalOffset(0);

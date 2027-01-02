@@ -35,6 +35,7 @@ public partial class MainWindow
         public string Background { get; set; } = "Auto";
         public bool PngPattern { get; set; }
         public bool AnimatedGifs { get; set; }
+        public bool DynamicGalleryScrolling { get; set; } = true;
         // Only the JPG filename, never an absolute path. The folder is beside
         // PCasa.App.exe so the user's textures remain portable.
         public string? TextureFileName { get; set; }
@@ -736,6 +737,7 @@ public partial class MainWindow
 
     private void AppearanceSettings_Click(object sender, RoutedEventArgs e)
     {
+        PicasaGalleryScrollBar.StopMotion();
         // Appearance is NOT navigation. Capture the actual top image BEFORE
         // opening the modal editor: later layout reflows (including WPF's
         // ThemeMode refresh after dialog close) must not choose a new anchor.
@@ -757,7 +759,7 @@ public partial class MainWindow
             _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
                 ? _appearance.ThumbnailFilenameFontSize : 10,
             _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
-            _viewerSettings.WheelNavigates,_appearance.PngPattern,_appearance.AnimatedGifs);
+            _viewerSettings.WheelNavigates,_appearance.PngPattern,_appearance.AnimatedGifs,_appearance.DynamicGalleryScrolling);
         var dialog = new AppearanceSettingsWindow(current)
         {
             Owner = this
@@ -787,6 +789,9 @@ public partial class MainWindow
             }
             _appearance.PngPattern=candidate.PngPattern;
             _appearance.AnimatedGifs=candidate.AnimatedGifs;
+            if (_appearance.DynamicGalleryScrolling != candidate.DynamicGalleryScrolling)
+                PicasaGalleryScrollBar.StopWheelMotion();
+            _appearance.DynamicGalleryScrolling = candidate.DynamicGalleryScrolling;
             _appearance.Theme = candidate.Theme;
             _appearance.Background = candidate.Background;
             _appearance.TextureFileName = candidate.Texture;
@@ -847,6 +852,7 @@ public partial class MainWindow
 
     private void ApplyAppearanceCore(bool applyTheme,bool applyGalleryOptions,bool applyBackground)
     {
+        if (!_appearance.DynamicGalleryScrolling) PicasaGalleryScrollBar.StopWheelMotion();
         var clock=System.Diagnostics.Stopwatch.StartNew();
         var mode = _appearance.Theme;
         var useLight = mode == "Light" || (mode == "System" && IsWindowsLightTheme());

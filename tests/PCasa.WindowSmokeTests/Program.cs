@@ -934,6 +934,7 @@ internal static class Program
         PCasa.App.MainWindow? window = null;
         try
         {
+            GalleryWheelMotionFlow.Run();
             ViewerOriginalCacheFlow.Run();
             ExternalEditSmokeFlow.Run();
             PsdCompositeSmokeFlow.Run();
@@ -2055,6 +2056,7 @@ internal static class Program
                     !cards.TryGetValue("Galeriehintergrund", out var background) ||
                     !cards.TryGetValue("Dateinamen", out var names) ||
                     !cards.TryGetValue("Galerieoptionen", out var options) ||
+                    !cards.TryGetValue("Bildfolge (Betrachter / Slideshow)", out var sequence) ||
                     !cards.TryGetValue("Ordnerstatus", out var status))
                     throw new Exception("Reorganized appearance groups are missing.");
                 var contentIn = (Border b) => (StackPanel)((StackPanel)b.Child).Children[1];
@@ -2083,6 +2085,18 @@ internal static class Program
                 var d = BoundsIn(design); var bg = BoundsIn(background);
                 if (d.Bottom > bg.Top + 1 || d.Left != bg.Left)
                     throw new Exception("Design must be directly above gallery background.");
+                var nameBounds = BoundsIn(names); var seqBounds = BoundsIn(sequence);
+                if (Math.Abs(nameBounds.Left - seqBounds.Left) > 1 || seqBounds.Top < nameBounds.Bottom - 1)
+                    throw new Exception("Image sequence must be below filenames in the left column.");
+                var pngTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Transparente PNGs");
+                var wheelTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Mausrad");
+                var singleTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Einzelbild");
+                if (BoundsIn(pngTitle).Top < BoundsIn(dlg.TooltipsCheck).Bottom - 1 ||
+                    BoundsIn(wheelTitle).Top <= BoundsIn(pngTitle).Top ||
+                    BoundsIn(dlg.DynamicGalleryScrollingCheck).Top < BoundsIn(wheelTitle).Bottom - 1 ||
+                    BoundsIn(singleTitle).Top < BoundsIn(dlg.DynamicGalleryScrollingCheck).Bottom - 1 ||
+                    !dlg.Values.DynamicGalleryScrolling)
+                    throw new Exception("PNG and gallery/single-image wheel layout or default invalid.");
                 var sectionBottom = cards.Values.Max(card => BoundsIn(card).Bottom);
                 var footerTop = BoundsIn(dlg.CancelButton).Top;
                 if (footerTop - sectionBottom > 45 || dlg.SizeToContent != SizeToContent.Height)
@@ -2092,6 +2106,24 @@ internal static class Program
             }, false);
             Console.WriteLine("PASS: Compact appearance layout, filename card, theme order and permanent symbol legend.");
             ConfigureAppearance(dlg => dlg.TooltipsCheck.IsChecked = false, false);
+            ConfigureAppearance(dlg => dlg.DynamicGalleryScrollingCheck.IsChecked = false, false);
+            ConfigureAppearance(dlg =>
+            {
+                if (dlg.DynamicGalleryScrollingCheck.IsChecked != true)
+                    throw new Exception("Cancel persisted the scrolling change.");
+                dlg.DynamicGalleryScrollingCheck.IsChecked = false;
+            });
+            ConfigureAppearance(dlg =>
+            {
+                if (dlg.DynamicGalleryScrollingCheck.IsChecked != false)
+                    throw new Exception("OK did not persist scrolling preference.");
+                var reset = Descendants<Button>(dlg).Single(b => Equals(b.Content, UiLanguage.T("Zurücksetzen")));
+                reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, reset));
+                if (dlg.DynamicGalleryScrollingCheck.IsChecked != true)
+                    throw new Exception("Reset did not enable dynamic scrolling.");
+                // Reset changes other options too; close without applying.
+            }, false);
+            ConfigureAppearance(dlg => dlg.DynamicGalleryScrollingCheck.IsChecked = true);
             // Options belongs to the main-menu level, rather than being
             // nested under the legacy Options dropdown.
             if (appearanceMenu.Parent is not Menu)

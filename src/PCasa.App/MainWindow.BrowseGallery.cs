@@ -2303,23 +2303,16 @@ public partial class MainWindow
         }
     }
 
-    // One wheel event moves the gallery exactly once. No acceleration,
-    // inertia, accumulated target position, timer, or delayed scroll work.
     private void BrowseScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (e.Delta == 0 || (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        if (e.Delta == 0) return;
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            PicasaGalleryScrollBar.StopWheelMotion();
             return;
-
-        PicasaGalleryScrollBar.StopMotion();
-        const double pixelsPerWheelNotch = 96.0;
-        var movement = e.Delta / 120.0 * pixelsPerWheelNotch;
+        }
         e.Handled = true;
-        if (!PCasa.App.Controls.PicasaGalleryScrollBar.TryScrollTarget(
-                BrowseScrollViewer.VerticalOffset, BrowseScrollViewer.ScrollableHeight,
-                -movement, out var target))
-            return;
-        BrowseScrollViewer.ScrollToVerticalOffset(target);
-        RegisterGalleryUserScroll();
+        PicasaGalleryScrollBar.ScrollWheel(e.Delta, _appearance.DynamicGalleryScrolling);
     }
 
     private void BrowseScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -2329,6 +2322,7 @@ public partial class MainWindow
             return;
         }
 
+        PicasaGalleryScrollBar.ObserveScrollChanged(e);
         BrowseSurface.SetViewport(
             e.VerticalOffset,
             Math.Max(1, e.ViewportHeight));
