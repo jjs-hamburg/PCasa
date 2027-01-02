@@ -49,7 +49,10 @@ internal static class FolderPathDisplayFlow
         var kind=cursorType.GetMethod("CursorKind",BindingFlags.Static|BindingFlags.NonPublic)!;
         foreach(var (effect,expected) in new[]{(DragDropEffects.None,"none"),(DragDropEffects.Copy,"copy"),
             (DragDropEffects.Move,"move"),(DragDropEffects.Copy|DragDropEffects.Scroll,"copy")})
-            if(!Equals(kind.Invoke(null,new object[]{effect}),expected))throw new Exception("Incorrect native drag feedback effect.");
+            if(!Equals(kind.Invoke(null,new object[]{effect,false}),expected))throw new Exception("Incorrect native drag feedback effect.");
+        if(!Equals(kind.Invoke(null,new object[]{DragDropEffects.None,true}),"copy")||
+            !Equals(kind.Invoke(null,new object[]{DragDropEffects.Move,true}),"move"))
+            throw new Exception("Provisional Explorer feedback must not show a prohibited cursor or override a negotiated move.");
         var convertedRoot=(string)typeof(MainWindow).GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
         var hierarchy=typeof(MainWindow).GetMethod("GetFolderPathHierarchy",BindingFlags.Static|BindingFlags.NonPublic)!;
         var projected=(IReadOnlyList<(string DisplayName,string FullPath)>)hierarchy.Invoke(null,new object[]{Path.Combine(convertedRoot,"Album","Child")})!;

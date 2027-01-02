@@ -45,12 +45,40 @@ internal static class VirtualFolderDragFeedback
         finally{File.Delete(file);}
     }
 
-    internal static string CursorKind(DragDropEffects effects)=>
-        (effects&DragDropEffects.Move)!=0?"move":(effects&DragDropEffects.Copy)!=0?"copy":"none";
+    internal static string CursorKind(DragDropEffects effects,bool shellFolderTarget)=>
+        (effects&DragDropEffects.Move)!=0?"move":
+        (effects&DragDropEffects.Copy)!=0||shellFolderTarget?"copy":"none";
+
+    // Explorer can report None provisionally while the deferred shell
+    // folder is being negotiated. Only change the cursor over a Shell
+    // folder view (including Desktop), never the OLE drop effect.
+    private static bool IsShellFolderTarget()
+    {
+        if(!GetCursorPos(out var point))return false;
+        for(var window=WindowFromPoint(point);window!=IntPtr.Zero;window=GetParent(window))
+        {
+            var name=new System.Text.StringBuilder(256);
+            if(GetClassName(window,name,name.Capacity)>0&&name.ToString()=="SHELLDLL_DefView")
+                return true;
+        }
+        return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X,Y; }
+    [DllImport("user32.dll")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window,System.Text.StringBuilder name,int count);
 
     internal static void Show(object sender,GiveFeedbackEventArgs e)
     {
-        var cursor=CursorKind(e.Effects) switch {"move"=>Move.Value,"copy"=>Copy.Value,_=>None.Value};
+        var cursor=CursorKind(e.Effects,(e.Effects&(DragDropEffects.Copy|DragDropEffects.Move))==0&&IsShellFolderTarget()) switch {"move"=>Move.Value,"copy"=>Copy.Value,_=>None.Value};
         e.UseDefaultCursors=cursor is null||cursor.IsInvalid;
         if(!e.UseDefaultCursors)SetCursor(cursor!.DangerousGetHandle());
         e.Handled=true;
