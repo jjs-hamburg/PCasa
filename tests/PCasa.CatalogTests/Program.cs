@@ -303,6 +303,7 @@ internal static class Program
         Run("RAW GPS assignment persists through EXIF refresh without touching RAW bytes",
             RawGpsCatalogOverridePreservesSource, failures);
         Run("GPS edit writes originals, verifies metadata and never creates sidecars", JpegGpsEditRoundTrip, failures);
+        Run("PNG GPS and relocation preserve native pixels and proven EXIF identity", GpsPngAndRelocation, failures);
         Run("JPEG tag prototype adds, removes and preserves original image bytes", JpegTagRewritePrototypeRoundTrip, failures);
         Run("User JPEG benchmark checks Tags and GPS together and cleans test copies",
             JpegTagBenchmarkCreatesOnlyVerifiedCopies, failures);
@@ -10332,6 +10333,82 @@ internal static class Program
             throw new Exception("RAW source bytes changed during GPS assignment/removal.");
         database.Initialize();
         AssertRawPosition(null, null);
+    }
+
+    private static void GpsPngAndRelocation()
+    {
+        using var sandbox = new Sandbox();
+        var original = Path.Combine(sandbox.Images, "Old");
+        Directory.CreateDirectory(original);
+        var png = Path.Combine(original, "photo.png");
+        var jpeg = Path.Combine(sandbox.Images, "other.jpg");
+        var pixels = Enumerable.Repeat((byte)120, 64*64*4).ToArray();
+        var bitmap = BitmapSource.Create(64,64,96,96,PixelFormats.Bgra32,null,pixels,64*4);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using (var stream = File.Create(png)) encoder.Save(stream);
+        WriteJpeg(jpeg);
+        var (db, root, scanner) = sandbox.Prepare();
+        scanner.Scan(root);
+        var catalog = new ImageCatalogRepository(db);
+        var id = catalog.GetImageId(png)!.Value;
+        var jpegId = catalog.GetImageId(jpeg)!.Value;
+        var before = PixelHash(png);
+        var gps = new GpsMetadataRepository(db);
+        if (!GpsCatalogOperations.SupportsEdit(png) || !GpsCatalogOperations.SupportsEdit(jpeg))
+            throw new Exception("Mixed-folder PNG/JPEG selection rejected.");
+        foreach (var target in new[]{id,jpegId})
+            gps.Apply(target,53.5,10.25,GpsMetadataRepository.EditMode.Replace,CancellationToken.None);
+        void AssertSource(string path)
+        {
+            using var connection = db.OpenConnection();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT json_extract(x.exif_json,'$.SourceFile'),x.gps_latitude,x.gps_longitude
+                FROM image_exif x WHERE x.image_id=$id;
+                """;
+            cmd.Parameters.AddWithValue("$id",id);
+            using var row = cmd.ExecuteReader();
+            if (!row.Read() || !ImageExifReader.IsSameSourcePath(row.GetString(0),path) ||
+                Math.Abs(row.GetDouble(1)-53.5)>0.0001 || Math.Abs(row.GetDouble(2)-10.25)>0.0001)
+                throw new Exception("GPS path or coordinates lost during relocation.");
+            using var reader = new ImageExifReader();
+            var exif = reader.Read(path);
+            if (exif.GpsLatitude is not double lat || exif.GpsLongitude is not double lon ||
+                Math.Abs(lat-53.5)>0.0001 || Math.Abs(lon-10.25)>0.0001 ||
+                !before.SequenceEqual(PixelHash(path)))
+                throw new Exception("PNG GPS write did not preserve pixels and native coordinates.");
+        }
+        AssertSource(png);
+        var renamed = Path.Combine(sandbox.Images,"New");
+        Directory.Move(original,renamed);
+        new CatalogRenameService(db).RebaseDirectory(original,renamed,original,renamed);
+        var newPng = Path.Combine(renamed,"photo.png");
+        AssertSource(newPng);
+        var final = Path.Combine(renamed,"renamed.png");
+        File.Move(newPng,final);
+        if (!catalog.RelocateImage(id,newPng,final,root))
+            throw new Exception("Single image relocation failed.");
+        AssertSource(final);
+        // An unrelated embedded source must not be certified by a rename.
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE image_exif SET exif_json=json_set(exif_json,'$.SourceFile',$wrong) WHERE image_id=$id";
+            cmd.Parameters.AddWithValue("$wrong",jpeg);
+            cmd.Parameters.AddWithValue("$id",id);
+            cmd.ExecuteNonQuery();
+        }
+        var final2 = Path.Combine(renamed,"again.png");
+        File.Move(final,final2);
+        if (!catalog.RelocateImage(id,final,final2,root))
+            throw new Exception("Second image relocation failed.");
+        using var check = db.OpenConnection();
+        using var select = check.CreateCommand();
+        select.CommandText = "SELECT json_extract(exif_json,'$.SourceFile') FROM image_exif WHERE image_id=$id";
+        select.Parameters.AddWithValue("$id",id);
+        if (!ImageExifReader.IsSameSourcePath(select.ExecuteScalar() as string,jpeg))
+            throw new Exception("Relocation certified unrelated EXIF source.");
     }
 
     private static void JpegGpsEditRoundTrip()

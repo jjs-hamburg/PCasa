@@ -15,6 +15,39 @@ public sealed class ImageCatalogRepository
         _database = database;
     }
 
+    // Catalog relocation is a path-only change. Rebase provenance only
+    // when the EXIF row proves it belonged to the old path and revision.
+    // Unverified legacy rows are deliberately left for the integrity audit.
+    internal static void RebaseExifSource(SqliteConnection db, SqliteTransaction tx,
+        string source, string destination, long? imageId = null)
+    {
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            UPDATE image_exif AS x
+            SET exif_json = json_set(x.exif_json, '$.SourceFile',
+                (SELECT CASE WHEN $id IS NULL
+                    THEN $destination || substr(i.local_path,length($source)+1)
+                    ELSE $destination END FROM images i WHERE i.id=x.image_id))
+            WHERE x.image_id IN (
+                SELECT i.id FROM images i JOIN image_exif e ON e.image_id=i.id
+                WHERE (($id IS NOT NULL AND i.id=$id AND i.local_path=$source COLLATE NOCASE)
+                    OR ($id IS NULL AND substr(i.local_path,1,length($prefix))=$prefix COLLATE NOCASE))
+                  AND e.source_file_size=i.file_size
+                  AND e.source_modified_utc_ticks=i.modified_utc_ticks
+                  AND CASE WHEN json_valid(e.exif_json)=1 THEN
+                    replace(json_extract(e.exif_json,'$.SourceFile'),char(92),'/')
+                       = replace(i.local_path,char(92),'/') COLLATE NOCASE
+                    ELSE 0 END
+            );
+            """;
+        command.Parameters.AddWithValue("$source", source);
+        command.Parameters.AddWithValue("$destination", destination);
+        command.Parameters.AddWithValue("$prefix", source + Path.DirectorySeparatorChar);
+        command.Parameters.AddWithValue("$id", (object?)imageId ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
     // Count committed catalog rows, not the current scan's visited filenames.
     // Directory-boundary comparisons must not match similarly named siblings.
     public int CountIndexedImages(long rootId, string directory, bool recursive)
@@ -743,6 +776,8 @@ public sealed class CatalogScanSession : IDisposable
             conflict.Parameters.AddWithValue("$approved",approved);
             replaced=conflict.ExecuteNonQuery();
         }
+
+        ImageCatalogRepository.RebaseExifSource(_connection,_transaction!,sourcePath,destinationPath,imageId);
 
         using (var relocate = _connection.CreateCommand())
         {

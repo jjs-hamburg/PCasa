@@ -3062,7 +3062,8 @@ internal static class Program
                     if (!reused.TryGet(1, out var renewedBitmap) || renewedBitmap is null ||
                         ReferenceEquals(initialBitmap, renewedBitmap))
                         throw new Exception("Changed packed span reused stale pixels.");
-                    if (reused.TryGetByIdentity(firstEntry, out var stale) && stale is not null)
+                    if (!reused.TryGetByIdentity(firstEntry with { ByteOffset = data.Length }, out var current) ||
+                        !ReferenceEquals(renewedBitmap, current))
                         throw new Exception("GPS thumbnail lookup returned an obsolete revision.");
                 }
                 finally { File.Delete(packPath); }

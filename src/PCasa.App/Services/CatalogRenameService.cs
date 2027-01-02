@@ -247,6 +247,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
             duplicates.Parameters.AddWithValue("$owner",(object?)targetRootId??DBNull.Value);
             duplicates.ExecuteNonQuery();
         }
+        ImageCatalogRepository.RebaseExifSource(db,tx,sourcePath,targetPath);
         // Path columns are rewritten in ONE SQLite transaction. Numeric IDs,
         // content fingerprints, original timestamps, thumbnail paths and
         // thumbnail_entries are unchanged. Prefixes include a slash boundary,
@@ -380,8 +381,8 @@ public sealed class CatalogRenameService(LocalDatabase database)
                 throw new InvalidOperationException(
                     "Folder rename receipt disappeared before commit.");
         }
-        // Reuse the same primary keys. Neither image_tags, image_exif,
-        // raw_gps_overrides, image thumbnails nor packs need touching.
+        // Reuse the same primary keys; only verified EXIF source paths
+        // change. Tags, coordinates, overrides and thumbnail packs stay intact.
         tx.Commit();
     }
 
