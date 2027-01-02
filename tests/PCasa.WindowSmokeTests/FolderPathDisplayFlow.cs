@@ -96,6 +96,15 @@ internal static class FolderPathDisplayFlow
             if(FolderPathDisplay.GetShowFullPaths(tree)!=old)
                 change.Invoke(main,new object[]{button,new RoutedEventArgs()});
         }
+        var insert=typeof(MainWindow).GetMethod("InsertPhysicalFolderRow",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        var tagType=typeof(MainWindow).Assembly.GetType("PCasa.App.Models.FolderTreeTag",true)!;
+        TreeViewItem PhysicalRow(string name)=>new(){Header=name+" (7)",Tag=Activator.CreateInstance(tagType,new object?[]{Path.Combine(staging.FullName,name),null})};
+        var parent=new TreeViewItem();
+        var a=PhysicalRow("A");var z=PhysicalRow("Z");var m=PhysicalRow("M");
+        parent.Items.Add(a);parent.Items.Add(z);
+        insert.Invoke(main,new object[]{parent,m});
+        if(!parent.Items.Cast<TreeViewItem>().SequenceEqual(new[]{a,m,z}))
+            throw new Exception("New physical folder was not inserted alphabetically.");
         VerifyInlineRenameKeyboard(main);
         VerifyCustomFavoriteProjection(main);
         VerifyVirtualRootPlacement(main);

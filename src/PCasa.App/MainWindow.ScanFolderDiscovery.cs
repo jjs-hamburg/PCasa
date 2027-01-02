@@ -7,6 +7,33 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
+    // One insertion policy for live scanner, Explorer and manual creation.
+    // Keep existing WPF rows (and virtual anchors) in place.
+    private void InsertPhysicalFolderRow(ItemsControl parent,TreeViewItem row)
+    {
+        if(row.Tag is not FolderTreeTag added)throw new ArgumentException("Expected physical folder.");
+        var name=Path.GetFileName(Path.TrimEndingDirectorySeparator(added.FullPath));
+        var index=parent.Items.Count;
+        for(int i=0;i<parent.Items.Count;i++)
+        {
+            if(parent.Items[i] is not TreeViewItem {Tag:FolderTreeTag sibling})continue;
+            var siblingName=Path.GetFileName(Path.TrimEndingDirectorySeparator(sibling.FullPath));
+            if(StringComparer.CurrentCultureIgnoreCase.Compare(name,siblingName)>=0)continue;
+            index=i;
+            // Do not separate a virtual album placed immediately before this
+            // physical sibling from its saved anchor.
+            while(index>0&&parent.Items[index-1] is TreeViewItem preceding&&
+                VirtualPlacementKey(preceding) is string key&&
+                _appearance.VirtualAlbumPlacements.TryGetValue(key,out var placement)&&
+                placement.Kind=="Before"&&
+                (placement.AnchorId is long id&&id==sibling.PhotoFolderId||
+                 string.Equals(placement.AnchorPath,sibling.FullPath,StringComparison.OrdinalIgnoreCase)))
+                index--;
+            break;
+        }
+        parent.Items.Insert(index,row);
+    }
+
     /// <summary>
     /// Add a newly catalogued photo directory to the visible TreeView without
     /// rebuilding the gallery, changing its scroll anchor or selecting nodes.
@@ -69,17 +96,7 @@ public partial class MainWindow
                 System.Windows.Controls.ToolTipService.SetIsEnabled(next, false);
                 // Sorting remains consistent with the full rebuild and the
                 // gallery's single authoritative folder order.
-                var position = 0;
-                foreach (var sibling in item.Items.OfType<TreeViewItem>())
-                {
-                    var siblingName = sibling.Tag is FolderTreeTag siblingTag
-                        ? Path.GetFileName(Path.TrimEndingDirectorySeparator(siblingTag.FullPath))
-                        : sibling.Header?.ToString() ?? string.Empty;
-                    if (StringComparer.CurrentCultureIgnoreCase.Compare(
-                        siblingName, part.DisplayName) > 0) break;
-                    position++;
-                }
-                item.Items.Insert(position, next);
+                InsertPhysicalFolderRow(item,next);
                 // Folder discovery never owns expansion state. Newly
                 // discovered children remain under the user's existing node.
             }

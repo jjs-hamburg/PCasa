@@ -83,7 +83,7 @@ public partial class MainWindow
             };
             ToolTipService.SetIsEnabled(item, false);
             MaterializeFolderChildren(selected);
-            selected.Items.Add(item);
+            InsertPhysicalFolderRow(selected,item);
             selected.IsExpanded = true;
         }
         StatusText.Text = UiLanguage.T("Ordner anlegen … ") + name;
@@ -104,6 +104,15 @@ public partial class MainWindow
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return;
             if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
             if(!monitored)PublishPhysicalCopyRoot(destination);
+            // Do not pull the user back if they navigated elsewhere while
+            // the scheduler was creating the directory.
+            if(FoldersTree.SelectedItem is TreeViewItem {Tag:FolderTreeTag parent}&&
+                string.Equals(parent.FullPath,Path.GetDirectoryName(destination),StringComparison.OrdinalIgnoreCase)&&
+                FindFolderTreeItemByPath(FoldersTree,destination) is { } created)
+            {
+                created.IsSelected=true;
+                created.BringIntoView();
+            }
             completed=true;
         }
         catch (OperationCanceledException) when (_shutdownStarted||Dispatcher.HasShutdownStarted)

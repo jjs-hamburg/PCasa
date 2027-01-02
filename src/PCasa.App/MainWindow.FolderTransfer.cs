@@ -1783,7 +1783,7 @@ public partial class MainWindow
                 var child=new TreeViewItem{Header=Path.GetFileName(path),
                     Tag=CreateFolderTreeTag(path,null),AllowDrop=true};
                 ToolTipService.SetIsEnabled(child,false);
-                item.Items.Add(child);
+                InsertPhysicalFolderRow(item,child);
             }
             item.IsExpanded=true;
         }),DispatcherPriority.Normal);

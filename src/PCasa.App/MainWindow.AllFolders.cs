@@ -290,19 +290,7 @@ public partial class MainWindow
                 // Items.Sort/Items.Clear would replace open WPF nodes and
                 // would make the NAS scrollbar jump, so only insert ONE row.
                 var expandVirtual=AdoptVirtualFavoriteContainer(item,newNode,child);
-                var insertAt = item.Items.Count;
-                for (var i = 0; i < item.Items.Count; i++)
-                {
-                    if (item.Items[i] is not TreeViewItem
-                        { Tag: FolderTreeTag sibling }) continue;
-                    var siblingName = Path.GetFileName(
-                        Path.TrimEndingDirectorySeparator(sibling.FullPath));
-                    if (StringComparer.CurrentCultureIgnoreCase.Compare(
-                            name, siblingName) >= 0) continue;
-                    insertAt = i;
-                    break;
-                }
-                item.Items.Insert(insertAt, newNode);
+                InsertPhysicalFolderRow(item,newNode);
                 if (indexed is not null) _folderTreeItems[indexed.Id] = newNode;
                 if(expandVirtual)newNode.IsExpanded=true;
                 if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(newNode,virtualId) is { } favoriteRow)
