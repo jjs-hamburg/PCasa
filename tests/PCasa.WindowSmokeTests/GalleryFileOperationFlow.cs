@@ -190,6 +190,8 @@ internal static class GalleryFileOperationFlow
             if (beforeCache.Length == 0)
                 throw new Exception("Cannot test move: no prepared thumbnail tiers.");
             var previousMetadata = MetadataIdentity(db, preservedId);
+            if (!ImageExifReader.IsSameSourcePath(previousMetadata.SourceFile, copied))
+                throw new Exception("Move fixture has no verified EXIF source identity.");
             var originalIndexCount = new BrowseCacheRepository(db).CountEntries();
 
             // A transfer takes BOTH source and destination locks so it cannot
@@ -203,8 +205,11 @@ internal static class GalleryFileOperationFlow
                 throw new Exception("Move replaced the original image ID.");
             if (!beforeCache.SequenceEqual(ThumbnailIdentities(db, preservedId)))
                 throw new Exception("Move re-created or discarded thumbnail cache tiers.");
-            if (MetadataIdentity(db, preservedId) != previousMetadata)
-                throw new Exception("Move lost original EXIF or tag references.");
+            var movedMetadata = MetadataIdentity(db, preservedId);
+            if (!ImageExifReader.IsSameSourcePath(movedMetadata.SourceFile, moved))
+                throw new Exception("Move did not rebase verified EXIF source identity.");
+            if ((movedMetadata with { SourceFile = previousMetadata.SourceFile }) != previousMetadata)
+                throw new Exception("Move changed EXIF data other than SourceFile, tags or cache references.");
             if (new BrowseCacheRepository(db).CountEntries() != originalIndexCount)
                 throw new Exception("Move scheduled a duplicate thumbnail import.");
             var cachedTarget = new BrowseCacheRepository(db).GetIndex(384)
@@ -2002,21 +2007,32 @@ internal static class GalleryFileOperationFlow
         return values.ToArray();
     }
 
-    private static string MetadataIdentity(LocalDatabase db, long imageId)
+    private sealed record MoveMetadataIdentity(string? SourceFile, string? ExifContent,
+        string? Keywords, string? Thumbnail, long? ExifSize, long? ExifTicks,
+        double? Latitude, double? Longitude);
+
+    private static MoveMetadataIdentity MetadataIdentity(LocalDatabase db, long imageId)
     {
         using var connection = db.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT
-              (SELECT exif_json FROM image_exif WHERE image_id = $id),
-              (SELECT keywords FROM image_tags WHERE image_id = $id),
-              (SELECT thumbnail_path FROM images WHERE id = $id)
+              json_extract(x.exif_json, '$.SourceFile'),
+              json_remove(x.exif_json, '$.SourceFile'),
+              (SELECT keywords FROM image_tags WHERE image_id = i.id),
+              i.thumbnail_path, x.source_file_size, x.source_modified_utc_ticks,
+              x.gps_latitude, x.gps_longitude
+            FROM images i LEFT JOIN image_exif x ON x.image_id = i.id
+            WHERE i.id = $id
             """;
         command.Parameters.AddWithValue("$id", imageId);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new Exception("Missing EXIF/cache metadata.");
-        return string.Join("\u001f", Enumerable.Range(0, 3)
-            .Select(i => reader.IsDBNull(i) ? "<null>" : reader.GetString(i)));
+        string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+        long? Integer(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
+        double? Real(int i) => reader.IsDBNull(i) ? null : reader.GetDouble(i);
+        return new MoveMetadataIdentity(Text(0), Text(1), Text(2), Text(3),
+            Integer(4), Integer(5), Real(6), Real(7));
     }
 
     private static bool CatalogContains(LocalDatabase db, string path)
