@@ -9,6 +9,7 @@ namespace PCasa.App.Services;
 // A private last-good snapshot is maintained separately from the source directory.
 internal sealed record GedcomSettings(string FilePath)
 {
+    public static string StandardFolder=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM");
     private static string ConfigPath=>Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","gedcom.json");
 
@@ -40,6 +41,7 @@ internal sealed record GedcomSettings(string FilePath)
     }
     public static GedcomSettings? LoadConfigured(string? path=null)
     {
+        bool standard=path is null;
         path??=ConfigPath;
         if(!File.Exists(path))return null;
         var settings=JsonSerializer.Deserialize<GedcomSettings>(File.ReadAllText(path))
@@ -47,10 +49,10 @@ internal sealed record GedcomSettings(string FilePath)
         if(!Path.IsPathFullyQualified(settings.FilePath)||!Path.IsPathFullyQualified(settings.FolderPath)||
             (settings.TreeId is not null&&(!settings.TreeId.All(Uri.IsHexDigit)||settings.TreeId.Length is not (32 or 64))))
             throw new InvalidDataException("Invalid GEDCOM path or identity.");
-        return settings;
+        return standard?settings with {DirectoryPath=StandardFolder,TreeId=settings.SourceKey}:settings;
     }
 
-    public void Save()=>SaveTo(ConfigPath);
+    public void Save()=>(this with {DirectoryPath=StandardFolder,TreeId=SourceKey}).SaveTo(ConfigPath);
     public void SaveTo(string path)
     {
         if(!Path.IsPathFullyQualified(FilePath))throw new ArgumentException("GEDCOM path must be absolute.");

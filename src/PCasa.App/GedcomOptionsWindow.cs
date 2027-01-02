@@ -1,7 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
+using System.Diagnostics;
 using PCasa.App.Services;
 using PCasa.App.Data;
 
@@ -82,9 +82,9 @@ internal sealed class GedcomOptionsWindow : Window
         root.Children.Add(_sourceHint);
         root.Children.Add(new TextBlock{Text=UiLanguage.T("GEDCOM-Verzeichnis"),Margin=new Thickness(0,0,0,4)});
         var row=new DockPanel{Margin=new Thickness(0,0,0,12)};
-        _browse.Content=UiLanguage.T("Durchsuchen…");_browse.Margin=new Thickness(6,0,0,0);
+        _browse.Content=UiLanguage.T("Ordner öffnen");_browse.Margin=new Thickness(6,0,0,0);
         DockPanel.SetDock(_browse,Dock.Right);row.Children.Add(_browse);
-        _path.Text=previous?.FolderPath??"";row.Children.Add(_path);root.Children.Add(row);
+        _path.Text=GedcomSettings.StandardFolder;_path.IsReadOnly=true;row.Children.Add(_path);root.Children.Add(row);
         root.Children.Add(_active);
         if(previous is not null&&(_source.SelectedItem as SourceChoice)?.Key==previous.SourceKey)
             _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(previous);
@@ -95,12 +95,14 @@ internal sealed class GedcomOptionsWindow : Window
         _path.TextChanged+=(_,_)=>{Sync();_=RefreshPreviewAsync();};
         _source.SelectionChanged+=(_,_)=>{Sync();_=RefreshPreviewAsync();};
         _browse.Click+=(_,_)=>{
-            var standard=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM");
-            Directory.CreateDirectory(standard);
-            var previousDirectory=Path.IsPathFullyQualified(_path.Text.Trim())?_path.Text.Trim():null;
-            var picker=new OpenFolderDialog{InitialDirectory=Directory.Exists(previousDirectory)?previousDirectory:standard};
-            if(picker.ShowDialog(this)==true)_path.Text=picker.FolderName;
+            try
+            {
+                Directory.CreateDirectory(GedcomSettings.StandardFolder);
+                Process.Start(new ProcessStartInfo(GedcomSettings.StandardFolder){UseShellExecute=true});
+            }
+            catch(Exception ex){PcasaDialog.Show(this,ex.Message,"GEDCOM",MessageBoxButton.OK,MessageBoxImage.Error);}
         };
+        Activated+=(_,_)=>_=RefreshPreviewAsync();
         Loaded+=(_,_)=>_=RefreshPreviewAsync();
         _ok.Click+=async (_,_)=>await SaveAsync();
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
@@ -135,7 +137,7 @@ internal sealed class GedcomOptionsWindow : Window
     {
         if(_closed)return;
         bool enabled=_enabled.IsChecked==true;
-        _enabled.IsEnabled=!_busy;_path.IsEnabled=_browse.IsEnabled=_source.IsEnabled=enabled&&!_busy;
+        _enabled.IsEnabled=!_busy;_path.IsEnabled=_browse.IsEnabled=!_busy;_source.IsEnabled=enabled&&!_busy;
         _ok.IsEnabled=!_busy&&(!enabled||(_path.Text.Trim().Length>0&&_source.SelectedItem is SourceChoice));
     }
 

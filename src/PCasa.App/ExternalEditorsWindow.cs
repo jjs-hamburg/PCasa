@@ -337,6 +337,13 @@ public sealed class ExternalEditorsWindow : Window
         var row = new DockPanel();
         var browse = MakeButton(UiLanguage.T("Durchsuchen …"), BrowseExchange);
         _browseExchangeButton = browse;
+        var copy=MakeButton(UiLanguage.T("Pfad kopieren"),()=>
+        {
+            try{if(!string.IsNullOrWhiteSpace(_exchange.Text))Clipboard.SetText(_exchange.Text.Trim().Trim('"'));}
+            catch(Exception ex){PcasaDialog.Show(this,ex.Message,Title,MessageBoxButton.OK,MessageBoxImage.Error);}
+        });
+        DockPanel.SetDock(copy,Dock.Right);
+        row.Children.Add(copy);
         DockPanel.SetDock(browse, Dock.Right);
         row.Children.Add(browse);
         _exchange.Margin = new Thickness(0, 0, 7, 0);
