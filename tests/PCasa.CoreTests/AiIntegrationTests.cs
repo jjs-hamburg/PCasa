@@ -189,7 +189,7 @@ internal static class AiIntegrationTests
         var multi=AiSeriesPlan.ForTarget(multiTemplate,AiProcessingMode.References,inputs,1,[reference]);
         if(multi.Input!=inputs[1]||!multi.ContextImages!.SequenceEqual(new[]{inputs[0],inputs[2],reference}))
             throw new Exception("Series target/context association lost.");
-        try{AiSeriesPlan.ValidateSelection(AiProcessingMode.Series,AiProvider.Gemini,"gemini-2.5-flash-image",4,0);throw new Exception("Series limit not enforced.");}
+        try{AiSeriesPlan.ValidateSelection(AiProcessingMode.Series,AiProvider.Gemini,"gemini-nano-banana-3",15,0);throw new Exception("Series limit not enforced.");}
         catch(ArgumentException){}
         try{AiSeriesPlan.ValidateSelection(AiProcessingMode.References,AiProvider.OpenAI,"gpt-image-2.6-flare",1,0);throw new Exception("Missing reference accepted.");}
         catch(ArgumentException){}
@@ -197,14 +197,24 @@ internal static class AiIntegrationTests
             throw new Exception("Individual mode sent unrelated targets.");
         using var multiHttp=new HttpClient(new Transport(async request=>
         {
-            using var json=System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             if(request.RequestUri!.Host=="api.openai.com")
             {
-                var sent=json.RootElement.GetProperty("images").EnumerateArray().Select(i=>i.GetProperty("image_url").GetString()).ToArray();
-                if(!sent.SequenceEqual(new[]{"data:image/png;base64,Ag==","data:image/png;base64,AQ==","data:image/jpeg;base64,Aw==","data:image/png;base64,BA=="}))
-                    throw new Exception("OpenAI sent wrong image order.");
+                var body=await request.Content!.ReadAsStringAsync();
+                var previous=-1;
+                foreach(var name in new[]{"input.png","context-1.png","context-2.jpg","context-3.png"})
+                {
+                    var pos=body.IndexOf(name,StringComparison.Ordinal);
+                    if(pos<=previous)throw new Exception("OpenAI sent wrong image order.");
+                    previous=pos;
+                }
+                if(request.Content.Headers.ContentType?.MediaType!="multipart/form-data"||!body.Contains("image[]"))
+                    throw new Exception("OpenAI multipart array missing.");
                 return Reply("""{"data":[{"b64_json":"AQID"}]}""");
             }
+            var bytes=await request.Content!.ReadAsByteArrayAsync();
+            if(bytes.LongLength!=AiImageClient.GeminiInlineSize(multi with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"}))
+                throw new Exception("Gemini inline size estimate does not equal wire bytes.");
+            using var json=System.Text.Json.JsonDocument.Parse(bytes);
             var parts=json.RootElement.GetProperty("contents")[0].GetProperty("parts");
             if(parts.GetArrayLength()!=5||parts[1].GetProperty("inlineData").GetProperty("data").GetString()!="Ag==")
                 throw new Exception("Gemini sent wrong target/context order.");
@@ -213,6 +223,42 @@ internal static class AiIntegrationTests
         var multiClient=new AiImageClient(multiHttp);
         await multiClient.ExecuteAsync(multi,"test-key",null,default);
         await multiClient.ExecuteAsync(multi with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"},"test-key",null,default);
+        var countFit=AiSeriesPlan.FitPrefix(multiTemplate,AiProcessingMode.Series,
+            Enumerable.Repeat(inputs[0],17).ToArray(),[]);
+        if(countFit.Count!=16||countFit.Reason is null)throw new Exception("Count limit did not retain the first 16 targets.");
+        var tooLarge=new AiImageInput(new byte[(int)AiSeriesPlan.OpenAiImageBytes],"image/png");
+        var sizeFit=AiSeriesPlan.FitPrefix(multiTemplate,AiProcessingMode.Series,
+            new[]{inputs[0],inputs[1],tooLarge,inputs[2]},[]);
+        if(sizeFit.Count!=2||sizeFit.Reason is null)throw new Exception("Size limit must omit an entire suffix, not reorder images.");
+        if(AiSeriesPlan.FitPrefix(multiTemplate,AiProcessingMode.References,inputs,[tooLarge]).Count!=0)
+            throw new Exception("Reference image must not be silently omitted.");
+        var geminiLarge=multiTemplate with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3",Input=tooLarge,ContextImages=[tooLarge]};
+        if(!AiImageClient.RequiresGeminiFiles(geminiLarge))throw new Exception("Gemini Files API fallback missing.");
+        int uploads=0,deleted=0,generatedCount=0;
+        using var fileHttp=new HttpClient(new Transport(async request=>
+        {
+            var path=request.RequestUri!.AbsolutePath;
+            if(path=="/upload/v1beta/files")
+            {
+                var reply=Reply("{}");
+                reply.Headers.Add("X-Goog-Upload-URL","https://generativelanguage.googleapis.com/upload/test");
+                return reply;
+            }
+            if(path=="/upload/test")
+            {
+                uploads++;
+                if(request.Content!.Headers.ContentLength!=AiSeriesPlan.OpenAiImageBytes)throw new Exception("Files API upload size mismatch.");
+                return Reply($$"""{"file":{"name":"files/f{{uploads}}","uri":"https://generativelanguage.googleapis.com/v1beta/files/f{{uploads}}"}}""");
+            }
+            if(request.Method==HttpMethod.Delete){deleted++;return Reply("{}");}
+            var body=await request.Content!.ReadAsStringAsync();
+            if(!body.Contains("fileData")||!body.Contains("/files/f1")||!body.Contains("/files/f2")||body.Contains("inlineData"))
+                throw new Exception("Gemini uploaded references not used in paid request.");
+            generatedCount++;
+            return Reply("""{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}""");
+        }));
+        await new AiImageClient(fileHttp).ExecuteAsync(geminiLarge,"test-key",null,default);
+        if(uploads!=2||deleted!=2||generatedCount!=1)throw new Exception("Files API lifecycle mismatch.");
         using var ambiguousHttp=new HttpClient(new Transport(_=>Task.FromResult(Reply(
             """{"data":[{"b64_json":"AQID"},{"b64_json":"AQID"}]}"""))));
         try{await new AiImageClient(ambiguousHttp).ExecuteAsync(multi,"test-key",null,default);throw new Exception("Ambiguous outputs accepted.");}

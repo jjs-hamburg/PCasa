@@ -1,23 +1,28 @@
 namespace PCasa.App.Services.Ai;
 
+public sealed class AiRequestLimitException(string message) : ArgumentException(message) { }
+
 /// <summary>One explicitly identified target per paid request. Additional
 /// images are read-only visual context, never independent output slots.</summary>
 public static class AiSeriesPlan
 {
-    // OpenAI images/edits: 16 images. Gemini image generation guide:
-    // current Nano Banana models: 14 reference images; 2.5 Flash: 3 recommended.
-    // Unknown Gemini models use a conservative PCasa limit of three.
+    // Provider documentation, 2027-01-02. Gemini 2.5's recommendation of
+    // three images is not a hard API limit. Unknown limits are not invented.
+    public const long OpenAiImageBytes=50_000_000;
+    public const long GeminiInlineBytes=100_000_000;
+    public const long GeminiFileBytes=2_000_000_000;
+    public const long GeminiProjectBytes=20_000_000_000;
     public static int MaxImages(AiProvider provider,string model) => provider==AiProvider.OpenAI?16:
-        model is "gemini-nano-banana-3" or "gemini-nano-banana-2.1" or "gemini-3.1-flash-image" or "gemini-3-pro-image"?14:3;
+        model is "gemini-nano-banana-3" or "gemini-nano-banana-2.1" or "gemini-3.1-flash-image" or "gemini-3-pro-image"?14:int.MaxValue;
 
-    public static void ValidateSelection(AiProcessingMode mode,AiProvider provider,string model,int targets,int references)
+    public static void ValidateSelection(AiProcessingMode mode,AiProvider provider,string model,int targets,int references,bool enforceLimit=true)
     {
         if(targets<1||references<0||!Enum.IsDefined(mode))throw new ArgumentException("Ungültige Bildauswahl.");
         if(mode==AiProcessingMode.Series&&targets<2)throw new ArgumentException("Bitte mindestens zwei Zielbilder auswählen.");
         if(mode==AiProcessingMode.References&&references<1)throw new ArgumentException("Bitte mindestens ein Referenzbild auswählen.");
         if(mode!=AiProcessingMode.References&&references!=0)throw new ArgumentException("Dieser Prompt verwendet keine Referenzbilder.");
         int count=mode==AiProcessingMode.Individual?1:checked(targets+references);
-        if(count>MaxImages(provider,model))throw new ArgumentException($"Für dieses Modell sind in PCasa höchstens {MaxImages(provider,model)} Bilder pro gemeinsamer Anfrage zulässig (einschließlich Referenzen).");
+        if(enforceLimit&&count>MaxImages(provider,model))throw new AiRequestLimitException($"Anbieterlimit: {count} Bilder ausgewählt, höchstens {MaxImages(provider,model)} Bilder pro Anfrage zulässig (einschließlich Referenzen).");
     }
 
     public static AiImageRequest ForTarget(AiImageRequest template,AiProcessingMode mode,
@@ -32,19 +37,55 @@ public static class AiSeriesPlan
         return template with {Input=targets[index],ContextImages=context,Prompt=template.Prompt+"\n\n"+instruction};
     }
 
+    internal static AiImageInput[] Images(AiImageRequest job)
+    {
+        if(job.Input is null)
+        {
+            if(job.ContextImages is {Count:>0})throw new ArgumentException("Kontextbilder benötigen ein Zielbild.");
+            return [];
+        }
+        return new[]{job.Input}.Concat(job.ContextImages??Array.Empty<AiImageInput>()).ToArray();
+    }
+
     public static void ValidateRequest(AiImageRequest job)
     {
-        if(job.ContextImages is not {Count:>0} context)return;
-        var target=job.Input??throw new ArgumentException("Kontextbilder benötigen ein Zielbild.");
-        if(context.Count+1>MaxImages(job.Provider,job.Model))throw new ArgumentException("Zu viele KI-Eingabebilder.");
-        var inputs=new[]{target}.Concat(context).ToArray();
-        if(inputs.Any(i=>i.Bytes.Length==0||i.MimeType is not ("image/jpeg" or "image/png" or "image/webp")))
+        var images=Images(job);
+        if(images.Length>MaxImages(job.Provider,job.Model))throw new AiRequestLimitException($"Anbieterlimit: {images.Length} Bilder, höchstens {MaxImages(job.Provider,job.Model)} zulässig.");
+        if(images.Any(i=>i.Bytes.Length==0||i.MimeType is not ("image/jpeg" or "image/png" or "image/webp")))
             throw new ArgumentException("Nicht unterstütztes KI-Eingabeformat.");
-        // PCasa inline budget: 14 MiB decoded per Gemini request (base64
-        // overhead stays below the documented 20 MB inline limit). OpenAI's
-        // JSON data URL field is limited to 20 MiB per URL.
-        const long inline=14L*1024*1024;
-        if(job.Provider==AiProvider.Gemini?inputs.Sum(i=>(long)i.Bytes.Length)>inline:inputs.Any(i=>i.Bytes.Length>inline))
-            throw new ArgumentException("Die Bilddaten überschreiten das PCasa-Limit für gemeinsame Inline-Anfragen. Bitte kleinere Bilder verwenden.");
+        long limit=job.Provider==AiProvider.OpenAI?OpenAiImageBytes:GeminiFileBytes;
+        var largest=images.Length==0?0:images.Max(i=>i.Bytes.LongLength);
+        if(job.Provider==AiProvider.OpenAI?largest>=limit:largest>limit)
+            throw new AiRequestLimitException($"Anbieterlimit: Bildgröße {largest/1_000_000.0:F2} MB, Dateilimit {limit/1_000_000} MB.");
+        if(job.Provider==AiProvider.Gemini&&images.Sum(i=>i.Bytes.LongLength)>GeminiProjectBytes)
+            throw new AiRequestLimitException("Die Bilddaten überschreiten das Gemini-Dateispeicherlimit von 20 GB pro Projekt.");
+    }
+
+    // Never reorder the user's gallery selection or remove reference images.
+    // Return the longest valid prefix and the reason the next image did not fit.
+    public static (int Count,string? Reason) FitPrefix(AiImageRequest template,AiProcessingMode mode,
+        IReadOnlyList<AiImageInput> targets,IReadOnlyList<AiImageInput> references)
+    {
+        ValidateSelection(mode,template.Provider,template.Model,targets.Count,references.Count,false);
+        int minimum=mode==AiProcessingMode.Series?2:1;
+        if(mode==AiProcessingMode.Individual)
+        {
+            for(int i=0;i<targets.Count;i++)
+                try{ValidateRequest(ForTarget(template,mode,targets,i,references));}
+                catch(AiRequestLimitException ex){return (i,ex.Message);}
+            return (targets.Count,null);
+        }
+        string? reason=null;
+        for(int count=targets.Count;count>=minimum;count--)
+        {
+            try
+            {
+                var prefix=targets.Take(count).ToArray();
+                ValidateRequest(ForTarget(template,mode,prefix,0,references));
+                return (count,reason);
+            }
+            catch(AiRequestLimitException ex){reason??=ex.Message;}
+        }
+        return (0,reason);
     }
 }

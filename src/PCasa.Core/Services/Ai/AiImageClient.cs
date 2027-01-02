@@ -70,35 +70,56 @@ public sealed class AiImageClient(HttpClient http)
         ArgumentException.ThrowIfNullOrWhiteSpace(job.Prompt);
         if (job.Model.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))
             throw new ArgumentException("Ungültige Modell-ID.");
-        if (job.Input is { } input &&
-            (!SupportedMime.Contains(input.MimeType) || input.Bytes.Length == 0))
-            throw new ArgumentException("Nicht unterstütztes KI-Eingabeformat.");
         AiSeriesPlan.ValidateRequest(job);
-        using var request = job.Provider == AiProvider.OpenAI
-            ? OpenAiRequest(job, key) : GeminiRequest(job, key);
-        progress?.Report(AiPhase.Sending);
-        if (request.Content is { } content)
-            request.Content = new UploadContent(content, () => progress?.Report(AiPhase.Processing));
-        // No automatic paid-request retry. Headers mark the real transition
-        // from waiting for the API to receiving its response.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         token = timeout.Token;
-        using var response = await http.SendAsync(request,
-            HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        progress?.Report(AiPhase.Receiving);
-        using var json = await ReadAsync(response, job.Provider, key, job.Model, job.Prompt, token).ConfigureAwait(false);
-        if(job.ContextImages is {Count:>0})
+        var uploaded=new List<GeminiUpload>();
+        try
         {
-            int images=job.Provider==AiProvider.OpenAI
-                ?json.RootElement.GetProperty("data").EnumerateArray().Count(i=>i.TryGetProperty("b64_json",out _))
-                :json.RootElement.GetProperty("candidates").EnumerateArray().Where(c=>c.TryGetProperty("content",out _))
-                    .SelectMany(c=>c.GetProperty("content").GetProperty("parts").EnumerateArray())
-                    .Count(p=>(!p.TryGetProperty("thought",out var thought)||thought.ValueKind!=JsonValueKind.True)&&p.TryGetProperty("inlineData",out _));
-            if(images!=1)throw new InvalidDataException("KI hat nicht genau ein Zielbild zurückgegeben; keine automatische Zuordnung.");
+            if(job.Provider==AiProvider.Gemini&&RequiresGeminiFiles(job))
+            {
+                foreach(var image in AiSeriesPlan.Images(job))
+                    uploaded.Add(await UploadGeminiFileAsync(job,key,image,token).ConfigureAwait(false));
+            }
+            using var request = job.Provider == AiProvider.OpenAI
+                ? OpenAiRequest(job, key) : GeminiRequest(job, key, uploaded);
+            // Uploading through the free Files API is not a paid generation.
+            token.ThrowIfCancellationRequested();
+            progress?.Report(AiPhase.Sending);
+            if (request.Content is { } content)
+                request.Content = new UploadContent(content, () => progress?.Report(AiPhase.Processing));
+            // No automatic paid-request retry. Headers mark the real transition.
+            using var response = await http.SendAsync(request,
+                HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            progress?.Report(AiPhase.Receiving);
+            using var json = await ReadAsync(response, job.Provider, key, job.Model, job.Prompt, token).ConfigureAwait(false);
+            if(job.ContextImages is {Count:>0})
+            {
+                int images=job.Provider==AiProvider.OpenAI
+                    ?json.RootElement.GetProperty("data").EnumerateArray().Count(i=>i.TryGetProperty("b64_json",out _))
+                    :json.RootElement.GetProperty("candidates").EnumerateArray().Where(c=>c.TryGetProperty("content",out _))
+                        .SelectMany(c=>c.GetProperty("content").GetProperty("parts").EnumerateArray())
+                        .Count(p=>(!p.TryGetProperty("thought",out var thought)||thought.ValueKind!=JsonValueKind.True)&&p.TryGetProperty("inlineData",out _));
+                if(images!=1)throw new InvalidDataException("KI hat nicht genau ein Zielbild zurückgegeben; keine automatische Zuordnung.");
+            }
+            return job.Provider == AiProvider.OpenAI ? ParseOpenAi(json.RootElement) : ParseGemini(json.RootElement);
         }
-        return job.Provider == AiProvider.OpenAI ? ParseOpenAi(json.RootElement) : ParseGemini(json.RootElement);
+        finally
+        {
+            // Delete only files created by this request (including failure and
+            // cancellation). Google expires any unreachable files after 48h.
+            using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            foreach(var file in uploaded)
+                try
+                {
+                    using var delete=Create(AiProvider.Gemini,key,HttpMethod.Delete,file.Name);
+                    using var response=await http.SendAsync(delete,cleanup.Token).ConfigureAwait(false);
+                }
+                catch(HttpRequestException){} catch(OperationCanceledException){}
+        }
     }
+
 
     private sealed class UploadContent : HttpContent
     {
@@ -147,46 +168,94 @@ public sealed class AiImageClient(HttpClient http)
             ["prompt"] = job.Prompt, ["n"] = 1, ["output_format"] = "png" };
         if (job.Resolution is { Length: > 0 }) fields["size"] = job.Resolution;
         if (job.Quality is { Length: > 0 }) fields["quality"] = job.Quality;
-        if (job.Input is not { } input)
+        if (job.Input is null)
             request.Content = JsonContent.Create(fields);
-        else if(job.ContextImages is {Count:>0} context)
-        {
-            // The documented JSON image-array form avoids ambiguous multipart field names.
-            fields["images"]=new[]{input}.Concat(context).Select(image=>new
-                {image_url="data:"+image.MimeType+";base64,"+Convert.ToBase64String(image.Bytes)}).ToArray();
-            request.Content=JsonContent.Create(fields);
-        }
         else
         {
             var multipart = new MultipartFormDataContent();
             foreach (var field in fields)
                 multipart.Add(new StringContent(field.Value.ToString()!), field.Key);
-            var file = new ByteArrayContent(input.Bytes);
-            file.Headers.ContentType = new MediaTypeHeaderValue(input.MimeType);
-            multipart.Add(file, "image", "input." + Extension(input.MimeType));
+            var images=AiSeriesPlan.Images(job);
+            for(int i=0;i<images.Length;i++)
+            {
+                var image=images[i];
+                var file = new ByteArrayContent(image.Bytes);
+                file.Headers.ContentType = new MediaTypeHeaderValue(image.MimeType);
+                multipart.Add(file, images.Length==1?"image":"image[]",(i==0?"input":$"context-{i}")+"."+Extension(image.MimeType));
+            }
             request.Content = multipart;
         }
         return request;
     }
 
-    private static HttpRequestMessage GeminiRequest(AiImageRequest job, string key)
+    private sealed record GeminiUpload(string Name,string Uri);
+
+    private static object GeminiPayload(AiImageRequest job,IReadOnlyList<GeminiUpload> uploaded,bool measure=false)
     {
-        var request = Create(job.Provider, key, HttpMethod.Post,
-            "models/" + Uri.EscapeDataString(job.Model) + ":generateContent");
         var parts = new List<object> { new { text = job.Prompt } };
-        if (job.Input is { } input)
-            parts.Add(new { inlineData = new { mimeType = input.MimeType,
-                data = Convert.ToBase64String(input.Bytes) } });
-        foreach(var image in job.ContextImages??Array.Empty<AiImageInput>())
-            parts.Add(new { inlineData = new { mimeType=image.MimeType, data=Convert.ToBase64String(image.Bytes) } });
+        var images=AiSeriesPlan.Images(job);
+        for(int i=0;i<images.Length;i++)
+        {
+            var image=images[i];
+            if(uploaded.Count>0)parts.Add(new { fileData = new { mimeType=image.MimeType, fileUri=uploaded[i].Uri } });
+            else parts.Add(new { inlineData = new { mimeType=image.MimeType, data=measure?Array.Empty<byte>():image.Bytes } });
+        }
         var config = new Dictionary<string, object> { ["responseModalities"] = new[] { "TEXT", "IMAGE" } };
         var imageConfig = new Dictionary<string, string>();
         if (job.AspectRatio is { Length: > 0 }) imageConfig["aspectRatio"] = job.AspectRatio;
         if (job.Resolution is { Length: > 0 }) imageConfig["imageSize"] = job.Resolution;
         if (imageConfig.Count > 0) config["imageConfig"] = imageConfig;
-        request.Content = JsonContent.Create(new { contents = new[] { new { role = "user", parts } },
-            generationConfig = config });
+        return new { contents = new[] { new { role = "user", parts } }, generationConfig = config };
+    }
+
+    // System.Text.Json writes byte[] as unescaped Base64. Measure the exact
+    // envelope with empty arrays, then add the encoded byte counts without
+    // allocating another potentially hundreds-of-megabytes JSON string.
+    public static long GeminiInlineSize(AiImageRequest job)
+        =>JsonSerializer.SerializeToUtf8Bytes(GeminiPayload(job,[],true),JsonSerializerOptions.Web).LongLength+
+            AiSeriesPlan.Images(job).Sum(i=>4*((i.Bytes.LongLength+2)/3));
+
+    public static bool RequiresGeminiFiles(AiImageRequest job)=>GeminiInlineSize(job)>AiSeriesPlan.GeminiInlineBytes;
+
+    private static HttpRequestMessage GeminiRequest(AiImageRequest job, string key,IReadOnlyList<GeminiUpload> uploaded)
+    {
+        var request = Create(job.Provider, key, HttpMethod.Post,
+            "models/" + Uri.EscapeDataString(job.Model) + ":generateContent");
+        request.Content = JsonContent.Create(GeminiPayload(job,uploaded));
         return request;
+    }
+
+    private async Task<GeminiUpload> UploadGeminiFileAsync(AiImageRequest job,string key,AiImageInput image,CancellationToken token)
+    {
+        using var start=Create(AiProvider.Gemini,key,HttpMethod.Post,"/upload/v1beta/files");
+        start.Headers.Add("X-Goog-Upload-Protocol","resumable");
+        start.Headers.Add("X-Goog-Upload-Command","start");
+        start.Headers.Add("X-Goog-Upload-Header-Content-Length",image.Bytes.LongLength.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        start.Headers.Add("X-Goog-Upload-Header-Content-Type",image.MimeType);
+        start.Content=JsonContent.Create(new {file=new {display_name="PCasa"}});
+        using var started=await http.SendAsync(start,token).ConfigureAwait(false);
+        if(!started.IsSuccessStatusCode)
+        {
+            using var error=await ReadAsync(started,job.Provider,key,job.Model,job.Prompt,token).ConfigureAwait(false);
+        }
+        if(!started.Headers.TryGetValues("X-Goog-Upload-URL",out var values)||
+            !Uri.TryCreate(values.FirstOrDefault(),UriKind.Absolute,out var uri)||uri.Scheme!="https"||uri.Host!=Gemini.Host)
+            throw new InvalidDataException("Gemini: ungültige Upload-Adresse.");
+        using var finish=new HttpRequestMessage(HttpMethod.Post,uri);
+        finish.Headers.Add("X-Goog-Upload-Offset","0");
+        finish.Headers.Add("X-Goog-Upload-Command","upload, finalize");
+        finish.Content=new ByteArrayContent(image.Bytes);
+        finish.Content.Headers.ContentType=new MediaTypeHeaderValue(image.MimeType);
+        using var completed=await http.SendAsync(finish,token).ConfigureAwait(false);
+        using var json=await ReadAsync(completed,job.Provider,key,job.Model,job.Prompt,token).ConfigureAwait(false);
+        var file=json.RootElement.GetProperty("file");
+        var name=file.GetProperty("name").GetString()??"";
+        var fileUri=file.GetProperty("uri").GetString()??"";
+        if(!name.StartsWith("files/",StringComparison.Ordinal)||name.Length<=6||
+            name[6..].Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='-'&&c!='_')||
+            !Uri.TryCreate(fileUri,UriKind.Absolute,out var parsed)||parsed.Scheme!="https"||parsed.Host!=Gemini.Host)
+            throw new InvalidDataException("Gemini: ungültige Dateireferenz.");
+        return new(name,fileUri);
     }
 
     private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, AiProvider provider,

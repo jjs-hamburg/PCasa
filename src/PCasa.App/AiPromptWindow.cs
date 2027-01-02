@@ -535,7 +535,7 @@ internal sealed class AiPromptWindow : Window
         try
         {
             if(_generated&&mode!=AiProcessingMode.Individual)throw new ArgumentException("Mehrbild-Prompts benötigen vorhandene Zielbilder.");
-            AiSeriesPlan.ValidateSelection(mode,_provider,_model,_targetCount,mode==AiProcessingMode.References?1:0);
+            AiSeriesPlan.ValidateSelection(mode,_provider,_model,_targetCount,mode==AiProcessingMode.References?1:0,enforceLimit:false);
         }
         catch(ArgumentException ex){_status.Text=ex.Message;return;}
         var template=CurrentText;

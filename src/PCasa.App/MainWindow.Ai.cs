@@ -111,7 +111,7 @@ public partial class MainWindow
         bool presented=false;
         Window? progressWindow=null;
         using var cancel = new CancellationTokenSource();
-        bool finished=false;
+        bool finished=false,paidRequestAttempted=false;
         try
         {
             if(await HasUnfinishedImageEditAsync(imageId))
@@ -132,7 +132,7 @@ public partial class MainWindow
             var progressText=new TextBlock{Text="Warte auf Taskmanager …",TextWrapping=TextWrapping.Wrap};
             var progress=new ProgressBar{IsIndeterminate=true,Height=9,Margin=new Thickness(0,8,0,8)};
             var cancelButton=new Button{Content="Abbrechen",HorizontalAlignment=HorizontalAlignment.Right};
-            cancelButton.Click+=(_,_)=>{cancel.Cancel();cancelButton.IsEnabled=false;progressText.Text="Abbruch angefordert – API-Kosten können bereits entstanden sein.";};
+            cancelButton.Click+=(_,_)=>{cancel.Cancel();cancelButton.IsEnabled=false;progressText.Text=paidRequestAttempted?"Abbruch angefordert – API-Kosten können bereits entstanden sein.":"Abbruch angefordert.";};
             var panel=new StackPanel{Margin=new Thickness(12)};
             panel.Children.Add(progressText);panel.Children.Add(progress);panel.Children.Add(cancelButton);
             progressWindow=new Window{Title="KI-Bildbearbeitung – "+request.Model,Width=420,SizeToContent=SizeToContent.Height,Owner=this,
@@ -165,12 +165,15 @@ public partial class MainWindow
                 }
                 else snapshot=new ExternalEditSnapshot(workId,original,"","",0,DateTime.UtcNow,DateTime.UtcNow,[]){GeneratedImage=true};
                 token.ThrowIfCancellationRequested();
-                var updates=new InlineAiProgress(phase=>Phase(phase switch
+                var updates=new InlineAiProgress(phase=>
+                {
+                    if(phase==AiPhase.Sending)paidRequestAttempted=true;
+                    Phase(phase switch
                 {
                     AiPhase.Sending=>"Bild/Prompt wird übertragen …",
                     AiPhase.Processing=>"KI verarbeitet die Anfrage …",
                     _=>"Ergebnis wird empfangen …"
-                }));
+                });});
                 result=await client.ExecuteAsync(request,apiKey,updates,token).ConfigureAwait(false);
                 Phase("Ergebnis wird angezeigt …");
             },cancellationToken:cancel.Token,workKind:SchedulerWorkKind.ExternalStaging,
@@ -220,7 +223,7 @@ public partial class MainWindow
             SetViewerQualityMessage(null);ApplyViewerImageLayout();UpdateEditControls();
             StatusText.Text=$"KI · {request.Model} · "+(review.Ai.Cost is decimal cost?$"Verbrauch geschätzt {cost:F5} USD":"Verbrauch nicht vollständig ermittelbar");
         }
-        catch(OperationCanceledException){if(!_shutdownStarted)StatusText.Text="KI-Auftrag abgebrochen; API-Kosten können entstanden sein.";}
+        catch(OperationCanceledException){if(!_shutdownStarted)StatusText.Text=paidRequestAttempted?"KI-Auftrag abgebrochen; API-Kosten können entstanden sein.":"KI-Auftrag abgebrochen; keine kostenpflichtige Bildanfrage gestartet.";}
         catch(Exception ex)
         {
             if(!_shutdownStarted)

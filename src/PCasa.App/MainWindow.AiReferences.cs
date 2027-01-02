@@ -44,7 +44,7 @@ public partial class MainWindow
             list.ItemsSource=paths.ToArray();
             try
             {
-                AiSeriesPlan.ValidateSelection(selection.Mode,selection.Request.Provider,selection.Request.Model,targets.Length,paths.Count);
+                AiSeriesPlan.ValidateSelection(selection.Mode,selection.Request.Provider,selection.Request.Model,targets.Length,paths.Count,enforceLimit:targets.Length==1);
                 execute.IsEnabled=true;status.Text=message??UiLanguage.Format("{0} Referenzbild(er)",paths.Count);
             }
             catch(ArgumentException ex){execute.IsEnabled=false;status.Text=message??ex.Message;}
