@@ -949,6 +949,9 @@
                                     <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
                                     <Style.Triggers><DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem},Path=Tag.IsConverted}" Value="True">
                                         <Setter Property="Foreground" Value="#B58BDD"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem},Path=Tag.IsFavorite}" Value="True">
+                                        <Setter Property="Foreground" Value="#D9B541"/>
                                     </DataTrigger></Style.Triggers>
                                 </Style></TextBlock.Style>
                                 <TextBlock.Text>

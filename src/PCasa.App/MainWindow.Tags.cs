@@ -782,7 +782,7 @@ public partial class MainWindow
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(fixedOffset,0,BrowseScrollViewer.ScrollableHeight));
         }
         else if(faceAnchor is { } anchor &&
-            BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+            BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY, anchor.SectionId) is double top)
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
         if(scan is not null&&liveEdge is { } edge&&
            scan.NavigationVersion==_explicitGalleryNavigationVersion)
@@ -800,7 +800,7 @@ public partial class MainWindow
             {
                 _pendingGalleryAnchor=null;_restoringGalleryLayoutAnchor=false;_galleryLayoutRestoreRevision++;
                 if(insertedFolderAnchor is { } insertedAnchor&&
-                   BrowseSurface.GetImageAnchorOffset(insertedAnchor.ImageId,insertedAnchor.RelativeY) is double insertedTop)
+                   BrowseSurface.GetImageAnchorOffset(insertedAnchor.ImageId, insertedAnchor.RelativeY, insertedAnchor.SectionId) is double insertedTop)
                     BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(insertedTop,0,BrowseScrollViewer.ScrollableHeight));
             }
             BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,

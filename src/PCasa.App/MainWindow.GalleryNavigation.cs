@@ -8,7 +8,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     // Image identity, not folder-relative pixels, owns the scroll position.
-    private (long ImageId, double RelativeY)? _pendingGalleryAnchor;
+    private (long ImageId, double RelativeY, long SectionId)? _pendingGalleryAnchor;
     private GallerySearchNavigationSession _tagSearchNavigation = new();
     private bool _restoringGalleryLayoutAnchor;
     // Overlapping dispatcher awaits may finish out of order. Use a scope
@@ -69,7 +69,7 @@ public partial class MainWindow
         bool Belongs(long id)=>tag.PhotoFolderId is long exact?exact==id:
             _photoFolders.Any(folder=>folder.Id==id&&FolderExclusionRules.IsAtOrBelow(folder.LocalPath,path));
         if(snapshot.ImageAnchor is { } previous&&anchorFolder is long owner&&Belongs(owner)&&
-           BrowseSurface.GetImageAnchorOffset(previous.ImageId,previous.RelativeY) is double offset)
+           BrowseSurface.GetImageAnchorOffset(previous.ImageId, previous.RelativeY, previous.SectionId) is double offset)
         {
             _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
             ScrollToExplicitGalleryFolder(owner,offset);
@@ -104,13 +104,14 @@ public partial class MainWindow
     private bool _scrollingToExplicitGalleryFolder;
 
     private bool IsAutomaticAnchorInSelectedFolder(
-        (long ImageId, double RelativeY) anchor)
+        (long ImageId, double RelativeY, long SectionId) anchor)
     {
         if (_explicitGalleryFolderTargetId is not long selectedFolderId)
             return true;
         return _displayedBrowseIndex.Any(entry =>
             entry.ImageId == anchor.ImageId &&
-            entry.PhotoFolderId == selectedFolderId);
+            entry.GallerySectionId == selectedFolderId &&
+            entry.GallerySectionId == anchor.SectionId);
     }
 
     private void ScrollToExplicitGalleryFolder(long folderId, double offset)
@@ -279,13 +280,13 @@ public partial class MainWindow
         return TryNavigateToFilteredEmptyFolder(id);
     }
 
-    private (long ImageId, double RelativeY)? CaptureGalleryAnchor()
+    private (long ImageId, double RelativeY, long SectionId)? CaptureGalleryAnchor()
         => BrowseSurface.CaptureImageAnchor(BrowseScrollViewer.VerticalOffset);
 
     private void QueueGalleryAnchorRestore()
         => QueueGalleryAnchorRestore(CaptureGalleryAnchor());
 
-    private void QueueGalleryAnchorRestore((long ImageId, double RelativeY)? anchor)
+    private void QueueGalleryAnchorRestore((long ImageId, double RelativeY, long SectionId)? anchor)
     {
         // The hidden viewer must not let a scan replace its opening location
         // with the current pixel row as new photos are inserted above it.
@@ -306,7 +307,7 @@ public partial class MainWindow
     }
 
     private void BrowseSurface_LayoutReflowed(
-        object? sender, (long ImageId, double RelativeY) anchor)
+        object? sender, (long ImageId, double RelativeY, long SectionId) anchor)
     {
         if (_viewerOpen && _viewerOpeningGalleryAnchor is { } viewerAnchor)
             anchor = viewerAnchor;
@@ -349,10 +350,10 @@ public partial class MainWindow
         }
     }
 
-    private void RestoreGalleryAnchor((long ImageId, double RelativeY) anchor)
+    private void RestoreGalleryAnchor((long ImageId, double RelativeY, long SectionId) anchor)
     {
         BrowseScrollViewer.UpdateLayout();
-        if (BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY) is double top)
+        if (BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY, anchor.SectionId) is double top)
         {
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Max(0, top));
             BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
@@ -365,7 +366,7 @@ public partial class MainWindow
     // resizing/reflowing its rows, and preserve the original active folder.
     // A subsequent explicit user navigation always takes precedence.
     private void RestoreAppearanceGalleryAnchor(
-        (long ImageId, double RelativeY)? anchor, double oldOffset,
+        (long ImageId, double RelativeY, long SectionId)? anchor, double oldOffset,
         long navigationVersion, long? activeFolderId)
     {
         if (_explicitGalleryNavigationVersion != navigationVersion ||
@@ -374,7 +375,7 @@ public partial class MainWindow
         _restoringGalleryLayoutAnchor = true;
         BrowseScrollViewer.UpdateLayout();
         var target = anchor is { } image
-            ? BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY)
+            ? BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY, image.SectionId)
             : null;
         BrowseScrollViewer.ScrollToVerticalOffset(
             Math.Max(0, target ?? oldOffset));

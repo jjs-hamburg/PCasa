@@ -12284,13 +12284,13 @@ internal static class Program
     {
         var session = new GallerySearchNavigationSession();
         var original = new GallerySearchNavigationSession.Snapshot(
-            (ImageId: 91L, RelativeY: -14d), ActivePhotoFolderId: 7L,
+            (ImageId: 91L, RelativeY: -14d, SectionId: 7L), ActivePhotoFolderId: 7L,
             SelectedTreePath: @"C:\\pictures");
         session.Begin(original);
         // Changing the search phrase and clicking search results must not
         // rewrite the original folder focus or its return image position.
         session.Begin(new GallerySearchNavigationSession.Snapshot(
-            (ImageId: 201L, RelativeY: 0d), ActivePhotoFolderId: 9L,
+            (ImageId: 201L, RelativeY: 0d, SectionId: 9L), ActivePhotoFolderId: 9L,
             SelectedTreePath: @"C:\\pictures\\results"));
         if (!session.IsActive || session.End() != original || session.IsActive)
             throw new Exception("Search navigation discarded the original focus.");

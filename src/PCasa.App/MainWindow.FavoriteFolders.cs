@@ -13,8 +13,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private Dictionary<long,FavoriteRepository.Folder> _favoriteFolders=new();
-    private sealed record VirtualFavoriteTag(long SourceId,string Name)
-    {public bool IsVirtual=>true;}
+    private sealed record VirtualFavoriteTag(long SourceId,string Name);
     // A shortcut is bound to the exact normal row during projection, never
     // resolved by name or path inside the selection event.
     private sealed record FavoriteShortcutTag(long SourceId,TreeView Owner,TreeViewItem? Target);

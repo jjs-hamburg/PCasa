@@ -11,16 +11,18 @@ namespace PCasa.App.Controls;
 public sealed class BrowseImageClickedEventArgs : EventArgs
 {
     public BrowseImageClickedEventArgs(long imageId, ModifierKeys modifiers,
-        MouseButton dragButton = MouseButton.Left)
+        MouseButton dragButton = MouseButton.Left, long? sectionId = null)
     {
         ImageId = imageId;
         Modifiers = modifiers;
         DragButton = dragButton;
+        SectionId = sectionId;
     }
 
     public long ImageId { get; }
     public ModifierKeys Modifiers { get; }
     public MouseButton DragButton { get; }
+    public long? SectionId { get; }
 }
 
 public sealed partial class BrowseGallerySurface : FrameworkElement
@@ -66,12 +68,14 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         _filenameCaptions.Clear();InvalidateLayout();InvalidateContent();
     }
     private static readonly Brush VirtualTextBrush=new SolidColorBrush(Color.FromRgb(89,171,250));
+    private static readonly Brush FavoriteTextBrush=new SolidColorBrush(Color.FromRgb(217,181,65));
     private static readonly Brush ConvertedTextBrush=new SolidColorBrush(Color.FromRgb(181,139,221));
     private HashSet<long> _convertedFolderIds=new();
-    private Brush FilenameBrush(BrowseThumbnailIndexEntry entry)=>IsVirtual(entry)?VirtualTextBrush:
+    private Brush FilenameBrush(BrowseThumbnailIndexEntry entry)=>IsFavoriteReference(entry)?FavoriteTextBrush:IsVirtual(entry)?VirtualTextBrush:
         _convertedFolderIds.Contains(entry.PhotoFolderId)?ConvertedTextBrush:_mutedBrush;
     private bool IsVirtual(BrowseThumbnailIndexEntry entry)=>entry.VirtualSectionId.HasValue||EffectiveSingleSectionName is not null&&_virtualFavoriteSectionName is not null;
-    private string DisplayFilename(BrowseThumbnailIndexEntry entry)=>(entry.VirtualFavorite||VirtualFavoriteNames?"★ ":"")+entry.FileName;
+    private bool IsFavoriteReference(BrowseThumbnailIndexEntry entry)=>entry.VirtualFavorite||VirtualFavoriteNames;
+    private string DisplayFilename(BrowseThumbnailIndexEntry entry)=>(IsFavoriteReference(entry)?"★ ":"")+entry.FileName;
     private bool _showFileNames = true;
     private bool _boldFileNames;
     private bool _showStatusIcons = true;
@@ -262,7 +266,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         _pendingSimpleClickImageId=null;
         _captionPress=null;
     }
-    public event Action<object?, (long ImageId, double RelativeY)>? LayoutReflowed;
+    public event Action<object?, (long ImageId, double RelativeY, long SectionId)>? LayoutReflowed;
 
     public double ThumbnailWidth => _thumbnailWidth;
 
@@ -920,13 +924,13 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         return _pageCache.WarmRangesAsync(GetRenderIndexRanges(_viewportTop,_viewportHeight), cancellationToken);
     }
 
-    public (long ImageId, double RelativeY)? CaptureImageAnchor(double viewportTop)
+    public (long ImageId, double RelativeY, long SectionId)? CaptureImageAnchor(double viewportTop)
     {
         EnsureLayout();
         return CaptureImageAnchorInCurrentLayout(viewportTop);
     }
 
-    private (long ImageId, double RelativeY)? CaptureImageAnchorInCurrentLayout(double viewportTop)
+    private (long ImageId, double RelativeY, long SectionId)? CaptureImageAnchorInCurrentLayout(double viewportTop)
     {
         if (_sections.Count == 0) return null;
         var section = FindSectionAt(Math.Max(0, viewportTop + 1));
@@ -940,7 +944,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             else
                 while(i+1<card.Count&&card.Preview.Top+card.Offsets[i+1]<viewportTop)i++;
             var top=card.Versions is { } versions?versions[i].Top:card.Preview.Top+card.Offsets[i];
-            return (_index[card.Start+i].ImageId,viewportTop-top);
+            return (_index[card.Start+i].ImageId,viewportTop-top,_index[card.Start+i].GallerySectionId);
         }
         var row = Math.Clamp(
             RowAt(section, viewportTop - section.ImagesTop),
@@ -948,15 +952,15 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var index = section.StartImageIndex + row * section.ColumnCount;
         if (index >= _index.Count) return null;
         return (_index[index].ImageId,
-            viewportTop - (section.ImagesTop + section.RowOffsets[row]));
+            viewportTop - (section.ImagesTop + section.RowOffsets[row]), _index[index].GallerySectionId);
     }
 
-    public double? GetImageAnchorOffset(long imageId, double relativeY)
+    public double? GetImageAnchorOffset(long imageId, double relativeY, long? sectionId = null)
     {
         EnsureLayout();
-        for (var i = 0; i < _index.Count; i++)
+        var i = GallerySelection.Find(_index, imageId, sectionId);
+        if (i >= 0)
         {
-            if (_index[i].ImageId != imageId) continue;
             foreach (var section in _sections)
             {
                 if (i < section.StartImageIndex ||
@@ -983,7 +987,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
 
         // Capture against the OLD layout, before its rows are rearranged.
         // The owner restores this same image after the new layout is measured.
-        (long ImageId, double RelativeY)? anchor = null;
+        (long ImageId, double RelativeY, long SectionId)? anchor = null;
         if (_sections.Count > 0 && Math.Abs(width - _layoutWidth) >= 0.5)
             anchor = CaptureImageAnchorInCurrentLayout(_viewportTop);
         // WPF may measure again for scroll extent, sidebar and selection
@@ -1087,7 +1091,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             else
             {
                 _captionClick=null;
-                ImageOpened?.Invoke(this,new BrowseImageClickedEventArgs(id,ModifierKeys.None));
+                ImageOpened?.Invoke(this,new BrowseImageClickedEventArgs(id,ModifierKeys.None, sectionId:_index[captionIndex].GallerySectionId));
             }
             e.Handled=true;return;
         }
@@ -1119,7 +1123,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         _dragStartingImageId = _dragStartingPoint.HasValue ? _index[imageIndex.Value].ImageId : null;
         var args = new BrowseImageClickedEventArgs(
             _index[imageIndex.Value].ImageId,
-            Keyboard.Modifiers);
+            Keyboard.Modifiers, sectionId:_index[imageIndex.Value].GallerySectionId);
         if(DuplicateMode&&TryDuplicateHit(e.GetPosition(this),out _,out var checkbox))
         {
             ResetFileGesture();
@@ -1313,16 +1317,17 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var y = section.Top + HeaderTopMargin;
         var physicalFavorite=section.Folder.Id>0&&!string.IsNullOrEmpty(section.Folder.LocalPath)&&
             Window.GetWindow(this) is MainWindow window&&window.IsPhysicalFavoritePath(section.Folder.LocalPath);
+        var favorite = physicalFavorite || section.ImageCount>0&&IsFavoriteReference(_index[section.StartImageIndex]);
         var name = new FormattedText(
-            (physicalFavorite?"★ ":"")+section.Folder.DisplayName,
+            (favorite?"★ ":"")+section.Folder.DisplayName,
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             PcasaTypography.SemiBold,
             15,
-            section.Folder.Id<0||_virtualFavoriteSectionName is not null?VirtualTextBrush:
+            favorite?FavoriteTextBrush:section.Folder.Id<0||_virtualFavoriteSectionName is not null?VirtualTextBrush:
                 _convertedFolderIds.Contains(section.Folder.Id)?ConvertedTextBrush:_headerBrush,
             pixelsPerDip);
-        if(physicalFavorite)name.SetForegroundBrush(Brushes.Gold,0,1);
+        if(favorite)name.SetForegroundBrush(Brushes.Gold,0,1);
         drawingContext.DrawText(name, new Point(HorizontalMargin, y));
 
         var count = new FormattedText(
@@ -1515,7 +1520,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         {
             _filenameCaptions.Clear();_captionStyle=style;
         }
-        var cacheKey=(ReferenceEquals(color,VirtualTextBrush)?"v:":ReferenceEquals(color,ConvertedTextBrush)?"c:":"p:")+filename;
+        var cacheKey=(ReferenceEquals(color,FavoriteTextBrush)?"f:":ReferenceEquals(color,VirtualTextBrush)?"v:":ReferenceEquals(color,ConvertedTextBrush)?"c:":"p:")+filename;
         if(_filenameCaptions.TryGetValue(cacheKey,out var existing))return existing;
         var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
             _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,color,dpi)
@@ -1539,8 +1544,8 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         if (section is null) return;
         var full = new FormattedText(DisplayFilename(entry),
             CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, IsVirtual(entry)?VirtualTextBrush:_convertedFolderIds.Contains(entry.PhotoFolderId)?ConvertedTextBrush:_headerBrush, pixelsPerDip);
-        if(entry.VirtualFavorite||VirtualFavoriteNames)full.SetForegroundBrush(Brushes.Gold,0,1);
+            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, IsFavoriteReference(entry)?FavoriteTextBrush:IsVirtual(entry)?VirtualTextBrush:_convertedFolderIds.Contains(entry.PhotoFolderId)?ConvertedTextBrush:_headerBrush, pixelsPerDip);
+        if(IsFavoriteReference(entry))full.SetForegroundBrush(Brushes.Gold,0,1);
         if (full.WidthIncludingTrailingWhitespace <= _thumbnailWidth)
             return; // The caption is already fully visible.
 

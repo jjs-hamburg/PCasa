@@ -163,10 +163,20 @@ public sealed class GallerySelection
         return visible[next].ImageId;
     }
 
-    public static int Find(IReadOnlyList<BrowseThumbnailIndexEntry> images, long id)
+    public static int Find(IReadOnlyList<BrowseThumbnailIndexEntry> images, long id,
+        long? sectionId = null)
     {
+        int relocatedPhysical = -1;
         for (var i = 0; i < images.Count; i++)
-            if (images[i].ImageId == id) return i;
-        return -1;
+        {
+            var entry = images[i];
+            if (entry.ImageId != id) continue;
+            if (sectionId is null || entry.GallerySectionId == sectionId) return i;
+            // A physical photo can be moved; never substitute a virtual
+            // reference for it or one virtual collection for another.
+            if (sectionId >= 0 && entry.VirtualSectionId is null && relocatedPhysical < 0)
+                relocatedPhysical = i;
+        }
+        return relocatedPhysical;
     }
 }

@@ -1483,10 +1483,10 @@ internal static class FolderAddFlow
             Console.WriteLine("PASS: Real scan publishes new JPG at non-global folder end.");
 
             static bool SamePhotoAnchor(
-                (long ImageId, double RelativeY)? before,
-                (long ImageId, double RelativeY)? after)
+                (long ImageId, double RelativeY, long SectionId)? before,
+                (long ImageId, double RelativeY, long SectionId)? after)
                 => before is { } a && after is { } b &&
-                   a.ImageId == b.ImageId &&
+                   a.ImageId == b.ImageId && a.SectionId == b.SectionId &&
                    Math.Abs(a.RelativeY - b.RelativeY) < 0.1;
 
             // Re-enable a large upper folder section, after hiding it, and

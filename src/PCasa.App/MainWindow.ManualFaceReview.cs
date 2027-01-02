@@ -55,7 +55,7 @@ public partial class MainWindow
     private readonly Dictionary<Image,(ManualFaceReviewRow Row,string Stamp)> _manualPreviewVisible=new();
     private const int ManualPreviewMemoryLimit=192;
     private long[]? _manualReviewOriginalSelection;
-    private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
+    private (long ImageId, double RelativeY, long SectionId)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
     private bool _openingManualFaceReview,_closingManualFaceReview;
     private string? _manualReviewPreviousSidebar;
@@ -659,7 +659,7 @@ public partial class MainWindow
             if(bookmark.UpperAnchor is { } anchor)
             {
                 BrowseScrollViewer.UpdateLayout();
-                if(BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+                if(BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY, anchor.SectionId) is double top)
                     BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
             }
         }
@@ -886,7 +886,7 @@ public partial class MainWindow
         if(_manualReviewOriginalAnchor is { } anchor)
         {
             BrowseScrollViewer.UpdateLayout();
-            if(BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+            if(BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY, anchor.SectionId) is double top)
                 BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
         }
         _manualReviewOriginalSelection=null;_manualReviewOriginalAnchor=null;

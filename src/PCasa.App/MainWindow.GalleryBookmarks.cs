@@ -8,17 +8,17 @@ public partial class MainWindow
     // One user-controlled bookmark; independent of image selection or the
     // absolute pixel offset in the continuously changing gallery.
     private (long FolderId, double RelativeTop,
-        (long ImageId, double RelativeY)? ImageAnchor)? _rememberedGalleryPosition;
+        (long ImageId, double RelativeY, long SectionId)? ImageAnchor)? _rememberedGalleryPosition;
 
     private long? _rememberedGalleryImageId;
 
     // Single-use departure snapshot, available ONLY after jumping to
     // the bookmark. No navigation stack or independent job mechanism.
     private (long FolderId, double RelativeTop,
-        (long ImageId, double RelativeY)? ImageAnchor)? _bookmarkDeparturePosition;
+        (long ImageId, double RelativeY, long SectionId)? ImageAnchor)? _bookmarkDeparturePosition;
 
     private (long FolderId, double RelativeTop,
-        (long ImageId, double RelativeY)? ImageAnchor)? CaptureBookmarkPosition()
+        (long ImageId, double RelativeY, long SectionId)? ImageAnchor)? CaptureBookmarkPosition()
     {
         var top = BrowseScrollViewer.VerticalOffset;
         var folderId = BrowseSurface.GetFolderIdAtOffset(top + 4);
@@ -31,10 +31,10 @@ public partial class MainWindow
 
     private double? ResolveBookmarkPosition(
         (long FolderId, double RelativeTop,
-         (long ImageId, double RelativeY)? ImageAnchor) saved)
+         (long ImageId, double RelativeY, long SectionId)? ImageAnchor) saved)
     {
         var anchored = saved.ImageAnchor is { } image
-            ? BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY)
+            ? BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY, image.SectionId)
             : null;
         return anchored ?? (BrowseSurface.GetFolderOffset(saved.FolderId) is double origin
             ? origin + saved.RelativeTop : null);

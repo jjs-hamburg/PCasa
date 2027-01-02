@@ -65,14 +65,7 @@
                           Data="M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z"/>
                 </Grid>
                 <TextBlock Grid.Column="1" Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis">
-                    <TextBlock.Style><Style TargetType="TextBlock">
-                        <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
-                        <Style.Triggers><DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem},Path=Tag.IsVirtual}" Value="True">
-                            <Setter Property="Foreground" Value="#59ABFA"/>
-                        </DataTrigger></Style.Triggers>
-                    </Style></TextBlock.Style>
-                </TextBlock>
+                           TextTrimming="CharacterEllipsis" Foreground="#D9B541"/>
             </Grid>
         </DataTemplate>
         <Geometry x:Key="RotateLeftGeometry">M 3,3 V 10 H 10 M 3,10 A 9,9 0 1 1 5,19</Geometry>

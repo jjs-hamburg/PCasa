@@ -7,7 +7,7 @@ namespace PCasa.App.Services;
 public sealed class GallerySearchNavigationSession
 {
     public readonly record struct Snapshot(
-        (long ImageId, double RelativeY)? ImageAnchor,
+        (long ImageId, double RelativeY, long SectionId)? ImageAnchor,
         long? ActivePhotoFolderId,
         string? SelectedTreePath);
 

@@ -21,7 +21,7 @@ public partial class MainWindow
         string Attribute,bool InvertAttribute,DateTime? From,DateTime? Until,
         GalleryDateParts Start,GalleryDateParts? End,GallerySortField DateField,HashSet<long>? Gps,
         GallerySearchNavigationSession SearchSession,long[] Selection,long[] PersonSelection,
-        (long ImageId,double RelativeY)? Anchor,long? Folder,double Scroll);
+        (long ImageId, double RelativeY, long SectionId)? Anchor,long? Folder,double Scroll);
 
     private WorkspaceNavigation CaptureWorkspaceNavigation()=>new(TagSearchBox.Text,_registryExactTagQuery,
         _searchFileNames,_invertFilterResults,_searchCurrentFolderOnly,_searchWithinTree,
@@ -149,7 +149,7 @@ public partial class MainWindow
                 if(state.Folder is long folder&&_displayedBrowseIndex.Any(x=>x.PhotoFolderId==folder))
                     UpdateActiveFolderDisplay(folder,updateTreeSelection:true);
                 BrowseScrollViewer.UpdateLayout();
-                if(state.Anchor is { } anchor&&BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+                if(state.Anchor is { } anchor&&BrowseSurface.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY, anchor.SectionId) is double top)
                     BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
                 else BrowseScrollViewer.ScrollToVerticalOffset(Math.Min(state.Scroll,BrowseScrollViewer.ScrollableHeight));
             }

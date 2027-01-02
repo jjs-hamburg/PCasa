@@ -36,7 +36,7 @@ public partial class MainWindow
     private double _viewerOpeningScrollOffset;
     // Preserve the IMAGE identities of the pre-viewer gallery position/focus.
     // Background imports may insert rows and make the old pixel offset stale.
-    private (long ImageId, double RelativeY)? _viewerOpeningGalleryAnchor;
+    private (long ImageId, double RelativeY, long SectionId)? _viewerOpeningGalleryAnchor;
     private long? _viewerOpeningFocusedImageId;
     private CancellationTokenSource? _viewerDecodeCancellation;
     private int _viewerImageRequest;
@@ -81,7 +81,9 @@ public partial class MainWindow
 
         // Videos share the gallery index but have their own read-only player.
         // Do not enter the photo viewer or activate crop/edit controls.
-        var openedEntry = _displayedBrowseIndex.FirstOrDefault(x => x.ImageId == e.ImageId);
+        var openedSection = IntegratedVirtualGallery ? e.SectionId ?? CurrentVirtualGallerySection : null;
+        var openedPosition = GallerySelection.Find(_displayedBrowseIndex, e.ImageId, openedSection);
+        var openedEntry = openedPosition >= 0 ? _displayedBrowseIndex[openedPosition] : null;
         if (openedEntry is not null && VideoFormats.IsVideo(openedEntry.FileName))
         {
             var item = new PCasa.App.Data.ImageViewerRepository(_database).Get(e.ImageId);
@@ -93,7 +95,7 @@ public partial class MainWindow
         // Capture the SAME gallery projection as on screen, including search,
         // sorting and collapsed-folder visibility. No second tree traversal.
         _viewerSequence = PhotoSequence.Create(_displayedBrowseIndex,
-            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive||_manualFaceReviewImages is not null?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope,IntegratedVirtualGallery?CurrentVirtualGallerySection:null);
+            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive||_manualFaceReviewImages is not null?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope,openedSection);
         var index = _viewerSequence.IndexOfImage(e.ImageId);
         if (index < 0)
         {
@@ -115,6 +117,10 @@ public partial class MainWindow
         // Never change the gallery's viewport while the viewer is open.
         _viewerOpeningScrollOffset = BrowseScrollViewer.VerticalOffset;
         _viewerOpeningGalleryAnchor = CaptureGalleryAnchor();
+        if (_viewerSequence.At(index).VirtualSectionId is long album &&
+            _viewerOpeningGalleryAnchor?.SectionId != album &&
+            BrowseSurface.GetImageAnchorOffset(e.ImageId, 0, album) is double albumRow)
+            _viewerOpeningGalleryAnchor = (e.ImageId, _viewerOpeningScrollOffset - albumRow, album);
         _viewerOpeningFocusedImageId = _gallerySelection.FocusedId ?? e.ImageId;
         _viewerCurrentIndex = index;
         _viewerOpen = true;
@@ -154,9 +160,10 @@ public partial class MainWindow
         _viewerSettings.Save();
 
         if (!_viewerOpen || _viewerSequence is null||FaceReviewActive||_manualFaceReviewImages is not null) return;
-        var currentImageId = _viewerSequence.At(_viewerCurrentIndex).ImageId;
+        var current = _viewerSequence.At(_viewerCurrentIndex);
+        var currentImageId = current.ImageId;
         var next = PhotoSequence.Create(_displayedBrowseIndex,
-            BrowseSurface.HiddenFolderIds, currentImageId, requested,IntegratedVirtualGallery?CurrentVirtualGallerySection:null);
+            BrowseSurface.HiddenFolderIds, currentImageId, requested,current.VirtualSectionId);
         var position = next.IndexOfImage(currentImageId);
         if (position < 0) return;
         _viewerSequence = next;
@@ -1797,15 +1804,16 @@ public partial class MainWindow
             return;
         }
 
-        var lastImageId = _viewerSequence is not null && _viewerCurrentIndex >= 0 &&
+        var lastEntry = _viewerSequence is not null && _viewerCurrentIndex >= 0 &&
             _viewerCurrentIndex < _viewerSequence.Count
-            ? _viewerSequence.At(_viewerCurrentIndex).ImageId : (long?)null;
-        var lastGalleryIndex = lastImageId is long id
-            ? GallerySelection.Find(_displayedBrowseIndex, id) : -1;
+            ? _viewerSequence.At(_viewerCurrentIndex) : null;
+        var lastImageId = lastEntry?.ImageId;
+        var lastGalleryIndex = lastEntry is not null
+            ? GallerySelection.Find(_displayedBrowseIndex, lastEntry.ImageId, lastEntry.GallerySectionId) : -1;
         var settings = PhotoViewerSettings.Load();
         var returnToCurrent = comparisonSelection is null&&!_peopleWorkspace&&settings.ReturnPosition == ViewerReturnPosition.CurrentImage;
-        var returnAnchor = returnToCurrent && lastImageId is long current
-            ? ((long ImageId, double RelativeY)?)(current, 0)
+        var returnAnchor = returnToCurrent && lastEntry is not null
+            ? ((long ImageId, double RelativeY, long SectionId)?)(lastEntry.ImageId, 0, lastEntry.GallerySectionId)
             : _viewerOpeningGalleryAnchor;
         var returnFocusId = returnToCurrent
             ? lastImageId : _viewerOpeningFocusedImageId;
@@ -1917,14 +1925,21 @@ public partial class MainWindow
             double? target = null;
             if (returnToCurrent && lastImageId is long currentId)
             {
-                var currentIndex = GallerySelection.Find(_displayedBrowseIndex, currentId);
+                var currentIndex = GallerySelection.Find(_displayedBrowseIndex, currentId, lastEntry?.GallerySectionId);
                 if (currentIndex >= 0)
                     target = BrowseSurface.GetImageOffset(currentIndex);
+                if (target is double centered && lastEntry?.VirtualSectionId is long section &&
+                    BrowseSurface.GetFolderOffset(section) is double sectionTop)
+                    target = Math.Max(centered, sectionTop);
             }
             else if (returnAnchor is { } image)
             {
-                target = BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY);
+                target = BrowseSurface.GetImageAnchorOffset(image.ImageId, image.RelativeY, image.SectionId);
             }
+            // The chosen album may no longer contain the photo. Fall back
+            // only to its own header, never another occurrence of the image.
+            if (target is null && returnAnchor is { SectionId: < 0 } missing)
+                target = BrowseSurface.GetFolderOffset(missing.SectionId);
             var revision = ++_galleryLayoutRestoreRevision;
             _restoringGalleryLayoutAnchor = true;
             _pendingGalleryAnchor = null;

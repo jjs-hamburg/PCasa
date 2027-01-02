@@ -3205,6 +3205,16 @@ internal static class Program
             var physicalSequence=PhotoSequence.Create(virtualRows,new HashSet<long>(),synthetic[0].ImageId,PhotoSequenceScope.Gallery);
             if(physicalSequence.Count!=2||physicalSequence.At(0).VirtualSectionId is not null)
                 throw new Exception("Physical navigation must not duplicate virtual references.");
+            var colorMethod=typeof(BrowseGallerySurface).GetMethod("FilenameBrush",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+            var colorSurface=new BrowseGallerySurface();
+            Color CaptionColor(BrowseThumbnailIndexEntry e)
+                => ((SolidColorBrush)colorMethod.Invoke(colorSurface,[e])!).Color;
+            if(CaptionColor(virtualRows[0])!=Color.FromRgb(89,171,250)||
+                CaptionColor(virtualRows[0] with {VirtualFavorite=true})!=Color.FromRgb(217,181,65)||
+                CaptionColor(virtualRows[2])==Color.FromRgb(217,181,65))
+                throw new Exception("Favorite, ordinary virtual, and physical galleries do not have distinct caption colors.");
+
 
             // The public slideshow admission must select the exact virtual
             // occurrence even if the physical original occurs first.
@@ -4459,7 +4469,7 @@ internal static class Program
                     synthetic[1].ImageId  // has NO GPS
                 })
                 {
-                    var oldAnchor = (ImageId: oldImageId, RelativeY: 0d);
+                    var oldAnchor = (ImageId: oldImageId, RelativeY: 0d, SectionId: 100L);
                     // Both a delayed pending anchor and a resize/reflow
                     // callback from the old folder must be rejected.
                     navPendingField.SetValue(window, oldAnchor);
@@ -5044,6 +5054,62 @@ internal static class Program
                 }
                 Console.WriteLine(
                     "PASS: Viewer/GPS return keeps focused image and anchor across live scan insertions.");
+                // A favorite and ordinary virtual album may have the SAME
+                // title and reference the SAME original photo. The viewer
+                // return and reflow must identify the clicked occurrence.
+                var sameName="Nature-Best of";
+                var general=synthetic.Take(120).Select(e=>e with
+                    {VirtualSectionId=-901,VirtualSectionTitle=sameName}).ToArray();
+                var favorite=general.Select(e=>e with
+                    {VirtualSectionId=-902,VirtualFavorite=true}).ToArray();
+                var repeated=general.Concat(favorite).Concat(synthetic).ToArray();
+                var reordered=synthetic.Skip(240).Concat(general).Concat(favorite).Concat(synthetic.Take(240)).ToArray();
+                foreach(var mode in new[]{ViewerReturnPosition.OpeningPosition,ViewerReturnPosition.CurrentImage})
+                {
+                    pages.SetIndex(repeated);
+                    surface.SetData(repeated,groups,pages);
+                    displayedField.SetValue(window,repeated);
+                    Flush(window);
+                    var openingTop=surface.GetImageAnchorOffset(favorite[45].ImageId,0,-902)
+                        ?? throw new Exception("Favorite occurrence missing.");
+                    scroller.ScrollToVerticalOffset(openingTop);
+                    Flush(window);
+                    var opening=surface.CaptureImageAnchor(scroller.VerticalOffset)
+                        ?? throw new Exception("Favorite viewport anchor missing.");
+                    if(opening.SectionId!=-902)
+                        throw new Exception("Favorite anchor was captured from the general album.");
+                    var viewed=mode==ViewerReturnPosition.CurrentImage?favorite[75]:favorite[45];
+                    var sequence=PhotoSequence.Create(repeated,new HashSet<long>(),viewed.ImageId,
+                        PhotoSequenceScope.Gallery,-902);
+                    if(sequence.At(sequence.IndexOfImage(viewed.ImageId)).VirtualSectionId!=-902)
+                        throw new Exception("Viewer sequence used a same-name general album.");
+                    returnSettings.ReturnPosition=mode;
+                    returnSettings.Save();
+                    returnFocus.SetFocus(viewed.ImageId);
+                    openingAnchorField.SetValue(window,opening);
+                    openingFocusField.SetValue(window,(long?)viewed.ImageId);
+                    openingOffsetField.SetValue(window,scroller.VerticalOffset);
+                    viewerSequenceField.SetValue(window,sequence);
+                    viewerIndexField.SetValue(window,sequence.IndexOfImage(viewed.ImageId));
+                    viewerActiveField.SetValue(window,true);
+                    // Reorder references while the viewer is open.
+                    pages.SetIndex(reordered);
+                    surface.SetData(reordered,groups,pages);
+                    displayedField.SetValue(window,reordered);
+                    Flush(window);
+                    closeViewer.Invoke(window,null);
+                    Flush(window);
+                    var expected=mode==ViewerReturnPosition.OpeningPosition
+                        ?surface.GetImageAnchorOffset(opening.ImageId,opening.RelativeY,opening.SectionId)
+                        :surface.GetImageOffset(GallerySelection.Find(reordered,viewed.ImageId,-902));
+                    if(expected is null||Math.Abs(scroller.VerticalOffset-expected.Value)>3||
+                        surface.CaptureImageAnchor(scroller.VerticalOffset)?.SectionId!=-902)
+                        throw new Exception("Viewer returned outside favorite album ("+mode+").");
+                }
+                if(GallerySelection.Find(general.Concat(synthetic).ToArray(),favorite[0].ImageId,-902)>=0)
+                    throw new Exception("Missing favorite occurrence fell back to another album.");
+                Console.WriteLine("PASS: Both viewer return modes preserve a same-name favorite album across projection reordering.");
+
             }
             finally
             {
