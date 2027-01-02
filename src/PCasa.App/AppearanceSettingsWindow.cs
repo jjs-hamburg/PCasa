@@ -25,6 +25,7 @@ public sealed class AppearanceSettingsWindow : Window
     private readonly StackPanel _textureItems = new() { Orientation = Orientation.Horizontal };
     private readonly ScrollViewer _textureStrip = new();
     private string? _texture;
+    private readonly AppearanceDialogValues _defaults;
 
     public AppearanceDialogValues Values { get; private set; }
     public CheckBox RestorePositionCheck { get; } = new();
@@ -35,15 +36,15 @@ public sealed class AppearanceSettingsWindow : Window
     public CheckBox IconsCheck { get; } = new();
     public CheckBox AnimatedGifsCheck { get; } = new();
     public event Action<AppearanceDialogValues>? PreviewChanged;
-    public event Action<AppearanceDialogValues>? ApplyRequested;
     public CheckBox TooltipsCheck { get; } = new();
     public CheckBox DynamicGalleryScrollingCheck { get; } = new();
     public Button ConfirmButton { get; } = new();
     public Button CancelButton { get; } = new();
 
-    public AppearanceSettingsWindow(AppearanceDialogValues values)
+    public AppearanceSettingsWindow(AppearanceDialogValues values,AppearanceDialogValues defaults)
     {
         Values = values;
+        _defaults = defaults;
         _texture = values.Texture;
         Title = "PCasa – " + UiLanguage.T("Darstellung");
         Width = 1000;
@@ -211,11 +212,7 @@ public sealed class AppearanceSettingsWindow : Window
         Radio(pngRow,"png","Transparent","Transparent",values.PngPattern?"Pattern":"Transparent");
         Radio(pngRow,"png","Pattern","Muster",values.PngPattern?"Pattern":"Transparent");
         options.Children.Add(pngRow);
-        options.Children.Add(new TextBlock
-        {
-            Text = UiLanguage.T("Mausrad"), FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 6, 0, 2)
-        });
+        var wheel = Section(right, "Mausrad");
         var galleryWheel = new WrapPanel { Orientation = Orientation.Horizontal };
         galleryWheel.Children.Add(new TextBlock
         {
@@ -224,16 +221,16 @@ public sealed class AppearanceSettingsWindow : Window
         });
         AddCheck(galleryWheel, DynamicGalleryScrollingCheck,
             "Dynamisches Scrollen", values.DynamicGalleryScrolling);
-        options.Children.Add(galleryWheel);
-        options.Children.Add(new TextBlock
+        wheel.Children.Add(galleryWheel);
+        wheel.Children.Add(new TextBlock
         {
             Text = UiLanguage.T("Einzelbild"), Margin = new Thickness(0, 3, 0, 0)
         });
         var viewerWheel = new WrapPanel { Orientation = Orientation.Horizontal };
         Radio(viewerWheel,"viewerwheel","Zoom","Bild zoomen",values.WheelNavigates?"Navigate":"Zoom");
         Radio(viewerWheel,"viewerwheel","Navigate","Zwischen Bildern wechseln",values.WheelNavigates?"Navigate":"Zoom");
-        options.Children.Add(viewerWheel);
-        options.Children.Add(new TextBlock{Text=UiLanguage.T("Strg + Mausrad kehrt die Funktion um."),
+        wheel.Children.Add(viewerWheel);
+        wheel.Children.Add(new TextBlock{Text=UiLanguage.T("Strg + Mausrad kehrt die Funktion um."),
             FontSize=11,TextWrapping=TextWrapping.Wrap});
 
         var folder = Section(right, "Ordnerstatus");
@@ -300,7 +297,7 @@ public sealed class AppearanceSettingsWindow : Window
         whole.Children.Add(footer);
         var reset = new Button
         {
-            Content = UiLanguage.T("Zurücksetzen"), MinWidth = 95, Height = 30,
+            Content = UiLanguage.T("Standardwerte"), MinWidth = 95, Height = 30,
             Padding = new Thickness(9, 3, 9, 3)
         };
         reset.Click += (_, _) => ResetChoices();
@@ -323,12 +320,6 @@ public sealed class AppearanceSettingsWindow : Window
         ConfirmButton.Click += (_, _) => Accept();
         DockPanel.SetDock(ConfirmButton, Dock.Right);
         footer.Children.Add(ConfirmButton);
-        var apply = new Button { Content = UiLanguage.T("Anwenden"), MinWidth = 100,
-            Height = 30, Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(0, 0, 8, 0) };
-        apply.Click += (_, _) => { CaptureValues(); ApplyRequested?.Invoke(Values); };
-        DockPanel.SetDock(apply, Dock.Right);
-        footer.Children.Add(apply);
         AddHandler(System.Windows.Controls.Primitives.ToggleButton.CheckedEvent,
             new RoutedEventHandler((_, _) => PublishPreview()));
         AddHandler(System.Windows.Controls.Primitives.ToggleButton.UncheckedEvent,
@@ -467,21 +458,26 @@ public sealed class AppearanceSettingsWindow : Window
     {
         foreach (var (group, option) in new[]
         {
-            ("background", "Auto"), ("theme", "Dark"),
-            ("caption", "10"), ("status", "Always"),
-            ("sequence", "Gallery"),("viewerwheel","Zoom"),("png","Transparent")
+            ("background", _defaults.Background), ("theme", _defaults.Theme),
+            ("caption", _defaults.CaptionSize.ToString()), ("status", _defaults.FolderStatus),
+            ("sequence", _defaults.SequenceScope),
+            ("viewerwheel", _defaults.WheelNavigates?"Navigate":"Zoom"),
+            ("png", _defaults.PngPattern?"Pattern":"Transparent"),
+            ("shadow", _defaults.Shadows?_defaults.ShadowStrength:"Aus")
         })
             _choices[group + ":" + option].IsChecked = true;
-        RestorePositionCheck.IsChecked = false;
-        HideCollapsedCheck.IsChecked = false;
-        HideCollapsedInFlatCheck.IsChecked = false;
-        FileNamesCheck.IsChecked = true;
-        BoldFileNamesCheck.IsChecked = false;
-        IconsCheck.IsChecked = true;
-        AnimatedGifsCheck.IsChecked = false;
-        _choices["shadow:Aus"].IsChecked = true;
-        TooltipsCheck.IsChecked = true;
-        DynamicGalleryScrollingCheck.IsChecked = true;
+        RestorePositionCheck.IsChecked = _defaults.RestorePosition;
+        HideCollapsedCheck.IsChecked = _defaults.HideCollapsed;
+        HideCollapsedInFlatCheck.IsChecked = _defaults.HideCollapsedInFlat;
+        FileNamesCheck.IsChecked = _defaults.FileNames;
+        BoldFileNamesCheck.IsChecked = _defaults.BoldFileNames;
+        IconsCheck.IsChecked = _defaults.Icons;
+        AnimatedGifsCheck.IsChecked = _defaults.AnimatedGifs;
+        TooltipsCheck.IsChecked = _defaults.Tooltips;
+        DynamicGalleryScrollingCheck.IsChecked = _defaults.DynamicGalleryScrolling;
+        _texture = _defaults.Texture;
+        UpdateTextureSelection();
+        PublishPreview();
     }
 
     private void Accept()

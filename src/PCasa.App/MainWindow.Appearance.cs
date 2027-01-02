@@ -155,13 +155,17 @@ public partial class MainWindow
         {
             Transition="cube",GalleryPercent=95,BorderWidth=7
         });
-        Seed(personalRoot,"appearance.json",new AppearanceState
-        {
-            FolderSidebarWidth=250,HideCollapsedFolders=true,HideCollapsedInFlatView=true,
-            ShowThumbnailShadows=true,ThumbnailShadowStrength="Normal",AnimatedGifs=true,
-            VirtualFolderDisplayMode="Top",GroupFaceReview=true,GedcomFitToScreen=true
-        });
+        Seed(personalRoot,"appearance.json",NewProfileAppearance());
     }
+
+    // One source of truth for newly installed profiles and the dialog's
+    // "Standardwerte" action. Legacy JSON defaults still migrate unchanged.
+    private static AppearanceState NewProfileAppearance() => new()
+    {
+        FolderSidebarWidth=250,HideCollapsedFolders=true,HideCollapsedInFlatView=true,
+        ShowThumbnailShadows=true,ThumbnailShadowStrength="Normal",AnimatedGifs=true,
+        VirtualFolderDisplayMode="Top",GroupFaceReview=true,GedcomFitToScreen=true
+    };
 
     private readonly string _appearanceFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -676,8 +680,18 @@ public partial class MainWindow
     }
     private bool _mergingWorkspaceAppearance;
 
+    private bool _appearanceDialogPreviewActive;
+    private bool _appearanceSaveDeferred;
+
     private void SaveAppearance()
     {
+        // Background callbacks can request a save during the modal preview.
+        // Never publish or persist the temporary values before OK.
+        if (_appearanceDialogPreviewActive)
+        {
+            _appearanceSaveDeferred=true;
+            return;
+        }
         if (!MergeWorkspaceAppearance()) return;
         try
         {
@@ -748,24 +762,14 @@ public partial class MainWindow
 
         // The only appearance editor stages all values until OK.
         // This is a snapshot; dialog controls never mutate persisted state.
-        var current = new AppearanceDialogValues(
-            _appearance.Theme, _appearance.Background, _appearance.TextureFileName,
-            _appearance.FolderStatusMode, _appearance.RestoreGalleryPosition,
-            _appearance.HideCollapsedFolders, _appearance.HideCollapsedInFlatView,
-            _appearance.ShowThumbnailFileNames,
-            _appearance.BoldThumbnailFileNames, _appearance.ShowThumbnailIcons,
-            _appearance.ShowThumbnailShadows == true, _appearance.TooltipsEnabled,
-            _viewerSettings.SequenceScope.ToString(),
-            _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
-                ? _appearance.ThumbnailFilenameFontSize : 10,
-            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
-            _viewerSettings.WheelNavigates,_appearance.PngPattern,_appearance.AnimatedGifs,_appearance.DynamicGalleryScrolling);
-        var dialog = new AppearanceSettingsWindow(current)
+        var current = CaptureAppearanceDialogValues(_appearance,_viewerSettings);
+        var defaults = CaptureAppearanceDialogValues(NewProfileAppearance(),new PhotoViewerSettings());
+        var dialog = new AppearanceSettingsWindow(current,defaults)
         {
             Owner = this
         };
-        // Live preview changes the in-memory appearance only. Persist solely on
-        // Apply/OK; Cancel or X restores the last applied snapshot.
+        // Live preview changes the in-memory appearance only. Persist solely
+        // on OK; Cancel or X restores the original snapshot.
         void Preview(AppearanceDialogValues candidate, bool persist)
         {
             bool themeChanged=candidate.Theme!=_appearance.Theme;
@@ -839,14 +843,34 @@ public partial class MainWindow
             }
         }
         dialog.PreviewChanged += candidate => Preview(candidate, false);
-        dialog.ApplyRequested += candidate =>
+        _appearanceDialogPreviewActive=true;
+        bool accepted=false;
+        try { accepted=dialog.ShowDialog()==true; }
+        finally
         {
-            Preview(candidate, true);
-            current = candidate;
-        };
-        if (dialog.ShowDialog() == true) Preview(dialog.Values, true);
-        else Preview(current, false);
+            _appearanceDialogPreviewActive=false;
+            var deferred=_appearanceSaveDeferred;
+            _appearanceSaveDeferred=false;
+            if(accepted) Preview(dialog.Values,true);
+            else
+            {
+                Preview(current,false);
+                if(deferred) SaveAppearance();
+            }
+        }
     }
+
+    private static AppearanceDialogValues CaptureAppearanceDialogValues(AppearanceState appearance,PhotoViewerSettings viewer)
+        => new(appearance.Theme,appearance.Background,appearance.TextureFileName,
+            appearance.FolderStatusMode,appearance.RestoreGalleryPosition,
+            appearance.HideCollapsedFolders,appearance.HideCollapsedInFlatView,
+            appearance.ShowThumbnailFileNames,appearance.BoldThumbnailFileNames,
+            appearance.ShowThumbnailIcons,appearance.ShowThumbnailShadows==true,
+            appearance.TooltipsEnabled,viewer.SequenceScope.ToString(),
+            appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
+                ? appearance.ThumbnailFilenameFontSize : 10,
+            appearance.ShowThumbnailShadows==true ? appearance.ThumbnailShadowStrength : "Aus",
+            viewer.WheelNavigates,appearance.PngPattern,appearance.AnimatedGifs,appearance.DynamicGalleryScrolling);
 
     private void ApplyAppearance()=>ApplyAppearanceCore(true,true,true);
 

@@ -2057,6 +2057,7 @@ internal static class Program
                     !cards.TryGetValue("Dateinamen", out var names) ||
                     !cards.TryGetValue("Galerieoptionen", out var options) ||
                     !cards.TryGetValue("Bildfolge (Betrachter / Slideshow)", out var sequence) ||
+                    !cards.TryGetValue("Mausrad", out var wheel) ||
                     !cards.TryGetValue("Ordnerstatus", out var status))
                     throw new Exception("Reorganized appearance groups are missing.");
                 var contentIn = (Border b) => (StackPanel)((StackPanel)b.Child).Children[1];
@@ -2089,14 +2090,20 @@ internal static class Program
                 if (Math.Abs(nameBounds.Left - seqBounds.Left) > 1 || seqBounds.Top < nameBounds.Bottom - 1)
                     throw new Exception("Image sequence must be below filenames in the left column.");
                 var pngTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Transparente PNGs");
-                var wheelTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Mausrad");
-                var singleTitle = Descendants<TextBlock>(contentIn(options)).Single(b => b.Text == "Einzelbild");
+                var singleTitle = Descendants<TextBlock>(contentIn(wheel)).Single(b => b.Text == "Einzelbild");
+                var wheelBounds=BoundsIn(wheel);
                 if (BoundsIn(pngTitle).Top < BoundsIn(dlg.TooltipsCheck).Bottom - 1 ||
-                    BoundsIn(wheelTitle).Top <= BoundsIn(pngTitle).Top ||
-                    BoundsIn(dlg.DynamicGalleryScrollingCheck).Top < BoundsIn(wheelTitle).Bottom - 1 ||
+                    wheelBounds.Top < BoundsIn(options).Bottom - 1 ||
+                    BoundsIn(status).Top < wheelBounds.Bottom - 1 ||
+                    !Descendants<CheckBox>(contentIn(wheel)).Contains(dlg.DynamicGalleryScrollingCheck) ||
+                    Descendants<CheckBox>(contentIn(options)).Contains(dlg.DynamicGalleryScrollingCheck) ||
                     BoundsIn(singleTitle).Top < BoundsIn(dlg.DynamicGalleryScrollingCheck).Bottom - 1 ||
                     !dlg.Values.DynamicGalleryScrolling)
                     throw new Exception("PNG and gallery/single-image wheel layout or default invalid.");
+                var footer = (DockPanel)dlg.CancelButton.Parent;
+                if(!footer.Children.OfType<Button>().Select(b=>Convert.ToString(b.Content))
+                    .SequenceEqual(new[]{"Standardwerte","Abbrechen","OK"}))
+                    throw new Exception("Appearance footer must contain only Defaults, OK and Cancel.");
                 var sectionBottom = cards.Values.Max(card => BoundsIn(card).Bottom);
                 var footerTop = BoundsIn(dlg.CancelButton).Top;
                 if (footerTop - sectionBottom > 45 || dlg.SizeToContent != SizeToContent.Height)
@@ -2106,7 +2113,14 @@ internal static class Program
             }, false);
             Console.WriteLine("PASS: Compact appearance layout, filename card, theme order and permanent symbol legend.");
             ConfigureAppearance(dlg => dlg.TooltipsCheck.IsChecked = false, false);
-            ConfigureAppearance(dlg => dlg.DynamicGalleryScrollingCheck.IsChecked = false, false);
+            ConfigureAppearance(dlg =>
+            {
+                dlg.DynamicGalleryScrollingCheck.IsChecked = false;
+                var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                typeof(MainWindow).GetMethod("SaveAppearance",flags)!.Invoke(window,null);
+                if(typeof(MainWindow).GetField("_appearanceSaveDeferred",flags)!.GetValue(window) is not true)
+                    throw new Exception("A background appearance save was not deferred during preview.");
+            }, false);
             ConfigureAppearance(dlg =>
             {
                 if (dlg.DynamicGalleryScrollingCheck.IsChecked != true)
@@ -2117,10 +2131,15 @@ internal static class Program
             {
                 if (dlg.DynamicGalleryScrollingCheck.IsChecked != false)
                     throw new Exception("OK did not persist scrolling preference.");
-                var reset = Descendants<Button>(dlg).Single(b => Equals(b.Content, UiLanguage.T("Zurücksetzen")));
+                var reset = Descendants<Button>(dlg).Single(b => Equals(b.Content, UiLanguage.T("Standardwerte")));
                 reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, reset));
-                if (dlg.DynamicGalleryScrollingCheck.IsChecked != true)
-                    throw new Exception("Reset did not enable dynamic scrolling.");
+                if (dlg.DynamicGalleryScrollingCheck.IsChecked != true ||
+                    dlg.RestorePositionCheck.IsChecked != true ||
+                    dlg.HideCollapsedCheck.IsChecked != true ||
+                    dlg.HideCollapsedInFlatCheck.IsChecked != true ||
+                    dlg.AnimatedGifsCheck.IsChecked != true ||
+                    !Descendants<RadioButton>(dlg).Single(r=>r.GroupName=="Appearance_shadow"&&Equals(r.Tag,"Normal")).IsChecked.GetValueOrDefault())
+                    throw new Exception("Defaults did not match the new-profile settings.");
                 // Reset changes other options too; close without applying.
             }, false);
             ConfigureAppearance(dlg => dlg.DynamicGalleryScrollingCheck.IsChecked = true);
@@ -2133,6 +2152,14 @@ internal static class Program
                 window.FindName("GalleryBackgroundTextureMenu") is not null)
                 throw new Exception("Legacy appearance menu still exposes duplicate settings.");
             Console.WriteLine("PASS: All display settings are staged by one dialog; cancel closes without applying.");
+            if(window.FindName("NewVirtualFolderMenuItem") is not MenuItem)
+                throw new Exception("Empty virtual folder creation missing from File menu.");
+            var createMenu=new ContextMenu();
+            typeof(MainWindow).GetMethod("AddVirtualAssignmentMenu",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(window,new object[]{createMenu,new long[]{1}});
+            if(!createMenu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,UiLanguage.T("Virtuellen Ordner erstellen"))))
+                throw new Exception("Gallery selection cannot create a virtual folder.");
 
             // Exercise the real menu action, live resource bindings and
             // appearance.json persistence. This must work WITHOUT restarting
