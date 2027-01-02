@@ -465,6 +465,7 @@
   "GPS-, Tag- und RAW-Symbole": "GPS, Tag and RAW icons",
   "GPS-Auftrag für {0} Bilder gespeichert.": "GPS edit queued for {0} photos.",
   "GPS-Auftrag konnte nicht eingereiht werden: ": "Could not queue GPS request: ",
+  "GPS-Auftrag fehlgeschlagen: ": "GPS request failed: ",
   "GPS-Auftrag nicht angenommen: Keine Zielfotos ausgewählt.": "GPS request not accepted: no target photos selected.",
   "GPS-Informationen anzeigen": "Show GPS information",
   "GPS-Koordinaten kopieren": "Copy GPS Coordinates",
