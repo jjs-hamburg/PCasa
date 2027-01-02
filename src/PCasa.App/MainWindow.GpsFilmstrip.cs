@@ -478,12 +478,12 @@ public partial class MainWindow
                 {
                     ++_gpsFilmstripRevision;
                     _gpsFilmstripRequestedIds.Clear();
-                    var pending = _gpsFilmstripEntries
+                    var frozenPending = _gpsFilmstripEntries
                         .Where(item => item.Bitmap is null && _gpsFilmstripIndexes.ContainsKey(item.Id))
                         .Take(MaximumGpsFilmstripPhotos)
                         .Select(item => (item, _gpsFilmstripIndexes[item.Id])).ToList();
-                    foreach (var (item, _) in pending) _gpsFilmstripRequestedIds.Add(item.Id);
-                    if (pending.Count > 0) _ = LoadGpsFilmstripBitmapsAsync(pending, _gpsFilmstripRevision);
+                    foreach (var (item, _) in frozenPending) _gpsFilmstripRequestedIds.Add(item.Id);
+                    if (frozenPending.Count > 0) _ = LoadGpsFilmstripBitmapsAsync(frozenPending, _gpsFilmstripRevision);
                 }
                 _gpsFilmstripStatusIndex = _browseIndex;
             }
