@@ -381,7 +381,7 @@ public partial class MainWindow
 
     private bool ConfirmCropExit()
     {
-        if(_aiBusy)return false;
+        if(_aiViewerBusy)return false;
         // External original may already be modified on disk. A normal
         // viewer close/navigate must not discard its recoverable snapshot.
         // Even a session without an export is still active; navigation or

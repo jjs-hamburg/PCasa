@@ -61,11 +61,37 @@ public static class AiSeriesPlan
             throw new AiRequestLimitException($"Die Bilddaten überschreiten das Gemini-Dateispeicherlimit von {GeminiProjectBytes/1_000_000_000.0:F2} GB pro Projekt.");
     }
 
-    public static int[] ReferenceIndices(int processed)
+    public static int ReferenceCount(int previousCount,int maxImages,int userReferences)
+        => Math.Max(0,Math.Min(Math.Min(3,previousCount),maxImages-userReferences-1));
+
+    public static int[] ReferenceIndices(int processed,int count=3)
     {
-        if(processed<=0)return [];
-        if(processed<=3)return Enumerable.Range(0,processed).ToArray();
-        return [0,(processed-1)/2,processed-1];
+        count=Math.Min(processed,count);
+        if(count<=0)return [];
+        if(count==1)return [0];
+        return Enumerable.Range(0,count).Select(i=>(int)((long)i*(processed-1)/(count-1))).ToArray();
+    }
+
+    public static List<(int Start,int Count)> PlanRuns(AiImageRequest template,AiProcessingMode mode,
+        int targetCount,Func<int,AiImageInput> read,IReadOnlyList<AiImageInput> references)
+    {
+        ValidateSelection(mode,template.Provider,template.Model,targetCount,references.Count,false);
+        var groups=new List<(int Start,int Count)>();
+        if(mode==AiProcessingMode.Individual){groups.Add((0,targetCount));return groups;}
+        int max=MaxImages(template.Provider,template.Model);
+        for(int start=0;start<targetCount;)
+        {
+            var previous=start==0?(Start:0,Count:0):groups[^1];
+            int reserved=ReferenceCount(previous.Count,max,references.Count);
+            int capacity=Math.Min(targetCount-start,max-references.Count-reserved);
+            if(capacity<=0)throw new AiRequestLimitException("Anbieterlimit lässt keinen weiteren Run zu.");
+            var runMode=mode==AiProcessingMode.Series&&start>0?AiProcessingMode.References:mode;
+            var fit=FitPrefix(template,runMode,Enumerable.Range(start,capacity).Select(read).ToArray(),
+                references.Concat(ReferenceIndices(previous.Count,reserved).Select(j=>read(previous.Start+j))).ToArray());
+            if(fit.Count==0)throw new AiRequestLimitException(fit.Reason??"Keine gültige Bildauswahl möglich.");
+            groups.Add((start,fit.Count));start+=fit.Count;
+        }
+        return groups;
     }
 
     // Never reorder the user's gallery selection or remove reference images.

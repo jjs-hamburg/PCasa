@@ -223,6 +223,17 @@ internal static class AiIntegrationTests
         var multiClient=new AiImageClient(multiHttp);
         await multiClient.ExecuteAsync(multi,"test-key",null,default);
         await multiClient.ExecuteAsync(multi with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"},"test-key",null,default);
+        var geminiSeries=multiTemplate with {Provider=AiProvider.Gemini,Model="gemini-nano-banana-3"};
+        var runs=AiSeriesPlan.PlanRuns(geminiSeries,AiProcessingMode.Series,21,i=>new AiImageInput([(byte)i],"image/png"),[]);
+        if(!runs.SequenceEqual(new[]{(0,14),(14,7)}))throw new Exception("21 Gemini targets must split into 14 + 7, without reordering.");
+        if(!AiSeriesPlan.ReferenceIndices(14).SequenceEqual(new[]{0,6,13}))
+            throw new Exception("Cross-run references must span the preceding run.");
+        var finalSingleton=AiSeriesPlan.PlanRuns(geminiSeries,AiProcessingMode.Series,15,i=>inputs[0],[]);
+        if(!finalSingleton.SequenceEqual(new[]{(0,14),(14,1)}))
+            throw new Exception("A final singleton with paid anchors must not be discarded.");
+        var withRefs=AiSeriesPlan.PlanRuns(geminiSeries,AiProcessingMode.References,21,i=>inputs[0],[reference]);
+        if(!withRefs.SequenceEqual(new[]{(0,13),(13,8)}))
+            throw new Exception("User reference and generated references must both consume provider slots.");
         var countFit=AiSeriesPlan.FitPrefix(multiTemplate,AiProcessingMode.Series,
             Enumerable.Repeat(inputs[0],17).ToArray(),[]);
         if(countFit.Count!=16||countFit.Reason is null)throw new Exception("Count limit did not retain the first 16 targets.");

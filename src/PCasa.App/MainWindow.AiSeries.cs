@@ -23,7 +23,6 @@ public partial class MainWindow
         var directory=Path.Combine(AiSettings.Profile,"AiReview",batchId.ToString("N"));
         var reviews=new List<ExternalEditReview>();
         using var cancel=new CancellationTokenSource();
-        bool bulkAdmissionPending=false;
         try
         {
             var images=await Task.Run(()=>
@@ -72,58 +71,68 @@ public partial class MainWindow
                     var individual=new List<(ExternalEditSnapshot Snapshot,string Path,string Mime)>();
                     var refs=references.Select(path=>PrepareAiSource(path,Guid.NewGuid(),token).Input).ToArray();
                     Phase(0,"Bilddaten und Anbieterlimits werden geprüft …");
+                    string? rejectedSuffix=null;
                     for(int i=0;i<paths.Length;i++)
                     {
                         token.ThrowIfCancellationRequested();
                         var source=PrepareAiSource(paths[i],Guid.NewGuid(),token);
-                        AiSeriesPlan.ValidateRequest(template with {Input=source.Input});
+                        try{AiSeriesPlan.ValidateRequest(template with {Input=source.Input});}
+                        catch(AiRequestLimitException ex){rejectedSuffix=ex.Message;break;}
                         var file=Path.Combine(spool,i.ToString(System.Globalization.CultureInfo.InvariantCulture));
                         File.WriteAllBytes(file,source.Input.Bytes);
                         individual.Add((source.Snapshot,file,source.Input.MimeType));
                     }
-                    AiImageInput Read(int index)=>new(File.ReadAllBytes(individual[index].Path),individual[index].Mime);
-                    var groups=new List<(int Start,int Count)>();
-                    int max=AiSeriesPlan.MaxImages(template.Provider,template.Model);
-                    if(selected.Mode==AiProcessingMode.Individual)groups.Add((0,paths.Length));
-                    else
+                    if(individual.Count< (selected.Mode==AiProcessingMode.Series?2:1))
+                        throw new AiRequestLimitException(rejectedSuffix??"Keine gültige Bildauswahl möglich.");
+                    if(rejectedSuffix is not null)
                     {
-                        for(int start=0;start<paths.Length;)
-                        {
-                            int reserved=start==0?0:Math.Min(3,start);
-                            int capacity=Math.Min(paths.Length-start, max-refs.Length-reserved);
-                            if(capacity<=0)throw new AiRequestLimitException("Anbieterlimit lässt keinen weiteren Run mit Referenzbildern zu.");
-                            // A final singleton is a valid target with the prior results as references.
-                            var mode=selected.Mode==AiProcessingMode.Series&&start>0?AiProcessingMode.References:selected.Mode;
-                            var fit=AiSeriesPlan.FitPrefix(template,mode,
-                                Enumerable.Range(start,capacity).Select(Read).ToArray(),
-                                start==0?refs:refs.Concat(Enumerable.Range(0,reserved).Select(Read)).ToArray());
-                            if(fit.Count==0)throw new AiRequestLimitException(fit.Reason??"Keine gültige Bildauswahl möglich.");
-                            groups.Add((start,fit.Count));start+=fit.Count;
-                        }
+                        var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(this,
+                            $"{rejectedSuffix}\nDie letzten {paths.Length-individual.Count} Bilder können nicht verarbeitet werden. Die ersten {individual.Count} Bilder verarbeiten?",
+                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No));
+                        if(answer!=MessageBoxResult.Yes){declined=true;return;}
+                        runCount=individual.Count;
                     }
+                    AiImageInput Read(int index)=>new(File.ReadAllBytes(individual[index].Path),individual[index].Mime);
+                    int max=AiSeriesPlan.MaxImages(template.Provider,template.Model);
+                    var groups=AiSeriesPlan.PlanRuns(template,selected.Mode,runCount,Read,refs);
                     if(groups.Count>1)
                     {
                         var price=AiPricing.ImageOutputUsd(template.Provider,template.Model,template.Resolution,template.Quality);
-                        var estimatedCharge=price is decimal p?$"Bild-Ausgaben ca. {p*paths.Length:F5} USD + Eingaben/Text.":"Gesamtkosten nicht zuverlässig vorab ermittelbar.";
+                        var estimatedCharge=price is decimal p?$"Bild-Ausgaben ca. {p*runCount:F5} USD + Eingaben/Text.":"Gesamtkosten nicht zuverlässig vorab ermittelbar.";
                         var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(this,
-                            $"Anbieterlimit: {max} Bilder einschließlich Referenzen.\n{paths.Length} Ziele in {groups.Count} Runs; bis zu drei bearbeitete Referenzen pro Folgerun.\n{estimatedCharge}\nNur die ersten {groups[0].Count} Bilder oder alle Runs verarbeiten?",
+                            $"Anbieterlimit: {max} Bilder einschließlich Referenzen.\n{runCount} Ziele in {groups.Count} Runs; bis zu drei bearbeitete Referenzen pro Folgerun.\n{estimatedCharge}\nNur die ersten {groups[0].Count} Bilder oder alle Runs verarbeiten?",
                             "KI-Mehrfachverarbeitung",MessageBoxButton.YesNoCancel,MessageBoxImage.Question,MessageBoxResult.Cancel,
                             new Dictionary<MessageBoxResult,string>{[MessageBoxResult.Yes]="Alle Runs",[MessageBoxResult.No]="Erster Run",[MessageBoxResult.Cancel]="Abbrechen"}));
                         if(answer==MessageBoxResult.Cancel){declined=true;return;}
                         if(answer==MessageBoxResult.No){groups.RemoveRange(1,groups.Count-1);runCount=groups[0].Count;}
                     }
-                    foreach(var group in groups)
+                    for(int run=0;run<groups.Count;run++)
                     {
-                    var anchors=group.Start==0?Array.Empty<AiImageInput>():
-                        AiSeriesPlan.ReferenceIndices(group.Start).Select(j=>
+                    var group=groups[run];
+                    var previous=run==0?(Start:0,Count:0):groups[run-1];
+                    var anchors=run==0?Array.Empty<AiImageInput>():
+                        AiSeriesPlan.ReferenceIndices(previous.Count,AiSeriesPlan.ReferenceCount(previous.Count,max,refs.Length)).Select(j=>
                         {
-                            var file=reviews[j].ResultPath!;
+                            var file=reviews[previous.Start+j].ResultPath!;
                             return new AiImageInput(File.ReadAllBytes(file),Path.GetExtension(file).ToLowerInvariant() switch {".png"=>"image/png",".webp"=>"image/webp",_=>"image/jpeg"});
                         }).ToArray();
                     var runRefs=refs.Concat(anchors).ToArray();
                     var inputs=selected.Mode==AiProcessingMode.Individual?Array.Empty<AiImageInput>():
                         Enumerable.Range(group.Start,group.Count).Select(Read).ToArray();
                     var modeForRun=selected.Mode==AiProcessingMode.Series&&group.Start>0?AiProcessingMode.References:selected.Mode;
+                    // Output bytes are only known after the previous run. Refit
+                    // before sending anything, never retry a paid request.
+                    if(run>0&&selected.Mode!=AiProcessingMode.Individual)
+                    {
+                        var actualFit=AiSeriesPlan.FitPrefix(template,modeForRun,inputs,runRefs);
+                        if(actualFit.Count==0)throw new AiRequestLimitException(actualFit.Reason??"Referenzbilder überschreiten das Anbieterlimit.");
+                        if(actualFit.Count<group.Count)
+                        {
+                            groups.Insert(run+1,(group.Start+actualFit.Count,group.Count-actualFit.Count));
+                            group=(group.Start,actualFit.Count);groups[run]=group;
+                            inputs=inputs.Take(group.Count).ToArray();
+                        }
+                    }
                     for(int i=group.Start;i<group.Start+group.Count;i++)
                     {
                         token.ThrowIfCancellationRequested();
@@ -190,10 +199,13 @@ public partial class MainWindow
             ExternalEditDecision? bulkDecision=null;
             RawOutputTarget[]? bulkPlan=null;
             int bulkStart=0;
+            AiSaveFormat? seriesFormat=null;
+            bool saveStopped=false,conversionConfirmed=false,unsupportedConfirmed=false;
+            bool outputCopyConfirmed=false;
             for(int index=0;index<reviews.Count;index++)
             {
                 var review=reviews[index];
-                if(_shutdownStarted)break;
+                if(_shutdownStarted||saveStopped)break;
                 while(true)
                 {
                     var remaining=reviews.Skip(index).ToArray();
@@ -203,20 +215,41 @@ public partial class MainWindow
                     var decision=choice.Decision;
                     if(decision==ExternalEditDecision.Cancel)
                     {TryDeleteAiDirectory(review.Snapshot.DirectoryPath);discarded++;break;}
+                    // Resolve format once for the review series; a differing AI format
+                    // cannot replace an original under a different extension.
+                    if(seriesFormat is null)
+                    {
+                        seriesFormat=ChooseAiSaveFormat(settings.SaveFormat,reviews);
+                        if(seriesFormat is null)continue;
+                    }
+                    var affected=choice.All?remaining:new[]{review};
+                    if(seriesFormat==AiSaveFormat.Source)
+                    {
+                        if(!unsupportedConfirmed&&affected.Any(r=>!r.Snapshot.GeneratedImage&&ExternalEditTransaction.RequiresNewFile(r.Snapshot.OriginalPath,r.ResultPath!)))
+                        {
+                            if(!ConfirmAiUnsupportedSourceFormat())continue;
+                            unsupportedConfirmed=true;
+                        }
+                        if(!conversionConfirmed&&affected.Any(r=>CanUseAiSourceFormat(r)&&ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!)))
+                        {
+                            if(!ConfirmAiFormatConversion())continue;
+                            conversionConfirmed=true;
+                        }
+                    }
+                    if(decision==ExternalEditDecision.Save&&seriesFormat==AiSaveFormat.Output&&affected.Any(r=>ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!)))
+                    {
+                        if(!outputCopyConfirmed&&!ConfirmAiOutputCopy())continue;
+                        outputCopyConfirmed=true;decision=ExternalEditDecision.SaveCopy;
+                    }
                     if(choice.All)
                     {
                         if(decision==ExternalEditDecision.SaveCopy)
                         {
-                            var desired=remaining.Select(r=>SuggestedAiCopyTarget(r,Path.GetExtension(r.ResultPath!))).ToArray();
+                            var desired=remaining.Select(r=>SuggestedAiCopyTarget(r,AiSaveExtension(r,seriesFormat.Value))).ToArray();
                             bulkPlan=await ChooseSaveTargetsAsync(desired,protectedPaths,nextCopyName:AiFileName.NextAvailable);
                             if(bulkPlan is null||bulkPlan.Length!=remaining.Length)continue;
                         }
-                        else if(remaining.Any(r=>ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!))&&
-                            !ConfirmAiFormatConversion())continue;
                         bulkStart=index;bulkDecision=decision;
-                        // A close request may run only after the remaining
-                        // confirmed decisions have been handed to the journal.
-                        bulkAdmissionPending=true;_cropSavePending=true;
                     }
                     var source=review.ResultPath!;
                     string? target=review.Snapshot.OriginalPath;
@@ -227,7 +260,7 @@ public partial class MainWindow
                         if(bulkDecision is not null)copy=bulkPlan![index-bulkStart];
                         else
                         {
-                            target=ChooseAiCopyTarget(review,Path.GetExtension(source));
+                            target=ChooseAiCopyTarget(review,AiSaveExtension(review,seriesFormat.Value));
                             if(target is null)continue;
                             var plan=await ChooseSaveTargetsAsync([target],protectedPaths,nextCopyName:AiFileName.NextAvailable);
                             if(plan is null||plan.Length!=1)continue;
@@ -236,21 +269,34 @@ public partial class MainWindow
                         target=copy.Target;existingHash=copy.ExistingHash;
                         if(protectedPaths.Contains(target))throw new IOException("KI-Kopieziel kollidiert mit einem geschützten Bild: "+target);
                     }
-                    else if(bulkDecision is null&&ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,source)&&
-                        !ConfirmAiFormatConversion())continue;
                     var recipe=new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,source,
                         review.ResultSize,review.ResultWriteUtc,[],StagedPath:source,ChosenTarget:target,ExistingTargetHash:existingHash,
-                        AiModel:template.Model,AiPrompt:template.Prompt,AiPromptTitle:selected.PromptTitle);
+                        AiModel:template.Model,AiPrompt:template.Prompt,AiPromptTitle:selected.PromptTitle,
+                        AiSourceFormatCopy:decision==ExternalEditDecision.SaveCopy&&seriesFormat==AiSaveFormat.Source&&CanUseAiSourceFormat(review),
+                        AiSeriesIndex:bulkDecision is null?0:index-bulkStart,AiSeriesCount:bulkDecision is null?0:reviews.Count-bulkStart);
                     var saveKey="external:commit:"+review.Snapshot.Id.ToString("N");
                     _cropSavePending=true;
+                    bool releaseAdmission=true;
                     try
                     {
-                        await AdmitGalleryAiSaveAsync(recipe,saveKey);
+                        if(bulkDecision is not null)
+                        {
+                            BeginCancelableManualOperation(saveKey,"KI-Ergebnisse speichern",reviews.Count-bulkStart,()=>saveStopped=true);
+                            try
+                            {
+                                // Only the current confirmed atomic write is admitted.
+                                // Cancelling leaves all remaining paid review files intact.
+                                await AdmitGalleryAiSaveAsync(recipe,saveKey,waitForCompletion:true,
+                                    onAdmitted:()=>{releaseAdmission=false;_cropSavePending=false;ReplayCloseAfterEditAdmission();});
+                            }
+                            finally{EndVisibleManualOperation(saveKey);}
+                        }
+                        else await AdmitGalleryAiSaveAsync(recipe,saveKey);
                         protectedPaths.Add(target!);admitted++;
                     }
                     finally
                     {
-                        if(!bulkAdmissionPending){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
+                        if(releaseAdmission){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
                     }
                     break;
                 }
@@ -271,19 +317,29 @@ public partial class MainWindow
         {
             EndVisibleManualOperation(key);
             _aiBusy=false;
-            if(bulkAdmissionPending){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
         }
     }
 
-    private async Task AdmitGalleryAiSaveAsync(ExternalCommitRecipe recipe,string key)
+    private async Task AdmitGalleryAiSaveAsync(ExternalCommitRecipe recipe,string key,bool waitForCompletion=false,Action? onAdmitted=null)
     {
         var accepted=await ClaimAndAdmitExternalResultAsync(recipe,key,true);
         bool ownsPending=ExternalSaveBlocksImage(recipe.Decision,recipe.ImageId,recipe.ImageId)&&
             _pendingEditImageIds.Add(recipe.ImageId);
         // Admission, not NAS publication, is the ownership boundary. The
         // existing recipe publishes each result, catalog delta and thumbnail.
-        _=ObserveGalleryAiSaveAsync(accepted,key,recipe.ImageId,ownsPending);
-        await Task.Run(()=>TryDeleteAiDirectory(recipe.Snapshot.DirectoryPath));
+        if(waitForCompletion)
+        {
+            // The journal now owns the accepted bytes. Unblock viewer and
+            // close/navigation immediately; only the next admission waits.
+            onAdmitted?.Invoke();
+            try{await accepted;await Task.Run(()=>TryDeleteAiDirectory(recipe.Snapshot.DirectoryPath));}
+            finally{await ObserveGalleryAiSaveAsync(accepted,key,recipe.ImageId,ownsPending);}
+        }
+        else
+        {
+            _=ObserveGalleryAiSaveAsync(accepted,key,recipe.ImageId,ownsPending);
+            await Task.Run(()=>TryDeleteAiDirectory(recipe.Snapshot.DirectoryPath));
+        }
         _taskManagerWindow?.RequestRefresh();
     }
 
@@ -305,7 +361,28 @@ public partial class MainWindow
 
     private sealed record AiReviewChoice(ExternalEditDecision Decision,bool All);
     private static bool CanSaveAiOriginal(ExternalEditReview review)
-        => !ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,review.ResultPath!);
+        => EditableImageFormats.Supports(review.Snapshot.OriginalPath)&&!ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,review.ResultPath!);
+    private static bool CanUseAiSourceFormat(ExternalEditReview review)=>
+        !review.Snapshot.GeneratedImage&&EditableImageFormats.Supports(review.Snapshot.OriginalPath)&&
+        !ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,review.ResultPath!);
+    private static string AiSaveExtension(ExternalEditReview review,AiSaveFormat format,string? resultPath=null)=>
+        format==AiSaveFormat.Source&&CanUseAiSourceFormat(review)?
+            Path.GetExtension(review.Snapshot.OriginalPath):Path.GetExtension(resultPath??review.ResultPath!);
+    private AiSaveFormat? ChooseAiSaveFormat(AiSaveFormat format,IReadOnlyList<ExternalEditReview> reviews)
+    {
+        if(format!=AiSaveFormat.Ask)return format;
+        if(!reviews.Any(r=>!r.Snapshot.GeneratedImage&&ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!)))return AiSaveFormat.Output;
+        var answer=PcasaDialog.Show(this,"In welchem Format sollen die KI-Ergebnisse gespeichert werden?",
+            "KI-Bildbearbeitung",MessageBoxButton.YesNoCancel,MessageBoxImage.Question,MessageBoxResult.Cancel,
+            new Dictionary<MessageBoxResult,string>{[MessageBoxResult.Yes]="Quellformat",[MessageBoxResult.No]="KI-Ausgabeformat",[MessageBoxResult.Cancel]="Abbrechen"});
+        return answer==MessageBoxResult.Yes?AiSaveFormat.Source:answer==MessageBoxResult.No?AiSaveFormat.Output:null;
+    }
+    private bool ConfirmAiUnsupportedSourceFormat()=>PcasaDialog.Show(this,
+        "Mindestens ein Quellformat kann nicht ohne Datenverlust geschrieben werden (z. B. RAW oder PSD). Betroffene Ergebnisse im KI-Ausgabeformat als Kopie speichern?",
+        "KI-Bildbearbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
+    private bool ConfirmAiOutputCopy()=>PcasaDialog.Show(this,
+        "Das KI-Ausgabeformat unterscheidet sich vom Original. Als neue Datei speichern und das Original unverändert lassen?",
+        "KI-Bildbearbeitung",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes;
     private bool ConfirmAiFormatConversion()
         => PcasaDialog.Show(this,"Das Ergebnis wird in das ursprüngliche Dateiformat umgewandelt. Transparenz, Farbtiefe oder Qualität können verloren gehen. Fortfahren?",
             "KI-Bildbearbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;

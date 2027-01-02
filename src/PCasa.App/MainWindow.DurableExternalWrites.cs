@@ -152,7 +152,7 @@ public partial class MainWindow
         DateTime ResultWriteUtc, PhotoEditStep[] InternalSteps,
         string? StagedPath = null, string? Target = null, string? CandidateHash = null,
         string? ChosenTarget = null, string? ExistingTargetHash = null,
-        bool IndependentWorkspace = false, string? AiModel = null, string? AiPrompt = null,string? AiPromptTitle=null);
+        bool IndependentWorkspace = false, string? AiModel = null, string? AiPrompt = null,string? AiPromptTitle=null,bool AiSourceFormatCopy=false,int AiSeriesIndex=0,int AiSeriesCount=0);
 
     private SchedulerTaskPackage BuildExternalCommitPackage(string key, string payload)
     {
@@ -168,7 +168,7 @@ public partial class MainWindow
             else
                 RequireEarlierImageFileOperations(key,request.Snapshot.OriginalPath,
                     request.ChosenTarget??request.Target??request.Snapshot.OriginalPath);
-            _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), 0, 100,
+            _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), request.AiSeriesIndex, request.AiSeriesCount>0?request.AiSeriesCount:100,
                 request.Snapshot.OriginalPath);
             if (request.Target is { } published && request.CandidateHash is { } hash &&
                 SourceFilePresence.Probe(published) == FilePresence.Present &&
@@ -211,7 +211,7 @@ public partial class MainWindow
                 if(request.CandidateHash is null)
                 {
                     var converted=ExternalEditTransaction.PrepareSaveFormat(request.Snapshot,
-                        request.StagedPath!,request.Decision,token);
+                        request.StagedPath!,request.Decision,token,request.AiSourceFormatCopy);
                     if(!string.Equals(converted,request.StagedPath,StringComparison.OrdinalIgnoreCase))
                     {
                         request=request with{StagedPath=converted};
@@ -228,7 +228,7 @@ public partial class MainWindow
                     PersistWriteRecipe(key,request);
                 }
                 void Progress(long done,long total)=>_scheduler.ReportProgress(key,
-                    UiLanguage.T("Externe Bearbeitung"),total<=0?100:(int)(done*100/total),100,
+                    UiLanguage.T("Externe Bearbeitung"),request.AiSeriesCount>0?request.AiSeriesIndex:total<=0?100:(int)(done*100/total),request.AiSeriesCount>0?request.AiSeriesCount:100,
                     request.Snapshot.OriginalPath);
                 string? committed;
                 if(request.IndependentWorkspace)
@@ -248,7 +248,7 @@ public partial class MainWindow
                 if (committed is null || request.Target is null)
                     throw new IOException("External edit did not publish its accepted result.");
             }
-            _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), 100, 100,
+            _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), request.AiSeriesCount>0?request.AiSeriesIndex+1:100, request.AiSeriesCount>0?request.AiSeriesCount:100,
                 request.Target);
             return Task.CompletedTask;
         });

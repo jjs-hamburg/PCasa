@@ -847,7 +847,23 @@ public partial class MainWindow
         }
         if(review.Ai is not null&&review.Snapshot.GeneratedImage)decision=ExternalEditDecision.SaveCopy;
         if (!review.Ready || review.Busy) return false;
-        if(decision==ExternalEditDecision.Save&&!review.SaveAccepted)
+        AiSaveFormat aiFormat=AiSaveFormat.Output;
+        if(review.Ai is not null&&!review.SaveAccepted)
+        {
+            var chosen=ChooseAiSaveFormat(AiSettings.Load().SaveFormat,[review]);
+            if(chosen is null)return false;
+            aiFormat=chosen.Value;
+            if(aiFormat==AiSaveFormat.Source&&!review.Snapshot.GeneratedImage)
+            {
+                if(!CanUseAiSourceFormat(review))
+                {if(!ConfirmAiUnsupportedSourceFormat())return false;decision=ExternalEditDecision.SaveCopy;}
+                else if(ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,review.ResultPath!)&&!ConfirmAiFormatConversion())return false;
+            }
+            if(aiFormat==AiSaveFormat.Output&&decision==ExternalEditDecision.Save&&
+                ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,review.ResultPath!))
+            {if(!ConfirmAiOutputCopy())return false;decision=ExternalEditDecision.SaveCopy;}
+        }
+        if(review.Ai is null&&decision==ExternalEditDecision.Save&&!review.SaveAccepted)
         {
             var result=review.Combined?(_photoEditSession?.LatestExternalPath??review.Snapshot.OriginalPath):review.ResultPath;
             if(result is not null&&ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,result))
@@ -954,7 +970,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                     if(review.Ai is { } ai)
                     {
                         var source=review.Combined?(_photoEditSession?.LatestExternalPath??review.Snapshot.OriginalPath):review.ResultPath!;
-                        var extension=Path.GetExtension(source);
+                        var extension=AiSaveExtension(review,aiFormat,source);
                         string? target=decision==ExternalEditDecision.SaveCopy?ChooseAiCopyTarget(review,extension):review.Snapshot.OriginalPath;
                         if(target is null)return false;
                         RawOutputTarget? copyTarget=null;
@@ -974,7 +990,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                             if(internalSteps.Any(step=>step.Kind!="external"))
                                 staged=JpegCropWriter.MaterializeWorkingImage(review.Combined?review.Snapshot.OriginalPath:source,review.Snapshot.DirectoryPath,"save-"+Guid.NewGuid().ToString("N"),internalSteps,CancellationToken.None);
                             var info=new FileInfo(staged);
-                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,ExistingTargetHash:copyTarget?.ExistingHash,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt,AiPromptTitle:ai.Selection.PromptTitle);
+                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,ExistingTargetHash:copyTarget?.ExistingHash,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt,AiPromptTitle:ai.Selection.PromptTitle,AiSourceFormatCopy:decision==ExternalEditDecision.SaveCopy&&aiFormat==AiSaveFormat.Source&&CanUseAiSourceFormat(review));
                         });
                     }
                     else if (review.Combined)

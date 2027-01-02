@@ -601,9 +601,9 @@ public static class ExternalEditTransaction
             !(EditableImageFormats.Supports(original)&&EditableImageFormats.Supports(result));
 
     internal static string PrepareSaveFormat(ExternalEditSnapshot session,string source,
-        ExternalEditDecision decision,CancellationToken token)
+        ExternalEditDecision decision,CancellationToken token,bool sourceFormatCopy=false)
     {
-        if(decision!=ExternalEditDecision.Save||!FormatDiffers(session.OriginalPath,source))return source;
+        if((decision!=ExternalEditDecision.Save&&!sourceFormatCopy)||session.GeneratedImage||!FormatDiffers(session.OriginalPath,source))return source;
         if(RequiresNewFile(session.OriginalPath,source))
             throw new NotSupportedException(UiLanguage.T("Anderes Ausgabeformat: bitte 'Als Kopie speichern' wählen."));
         EditableImageFormats.ValidateStillImage(session.OriginalPath);

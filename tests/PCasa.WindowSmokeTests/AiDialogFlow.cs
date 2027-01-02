@@ -35,6 +35,8 @@ internal static class AiDialogFlow
         if(!Equals(settingsType.GetProperty("Enabled")!.GetValue(settings),true)||
             !Equals(settingsType.GetProperty("AnyEnabled")!.GetValue(settings),true))
             throw new Exception("Existing AI provider configuration must stay enabled after upgrade.");
+        if(settingsType.GetProperty("SaveFormat")!.GetValue(settings)?.ToString()!="Ask")
+            throw new Exception("Existing settings must default to asking for AI output format.");
         var disabled=JsonSerializer.Deserialize(config.Insert(1,"\"Enabled\":false,"),settingsType)!;
         if(!Equals(settingsType.GetProperty("AnyEnabled")!.GetValue(disabled),false))
             throw new Exception("Global AI disable must override configured providers.");

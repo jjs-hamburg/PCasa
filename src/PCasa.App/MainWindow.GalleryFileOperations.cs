@@ -416,7 +416,7 @@ public partial class MainWindow
     // floating presenter's visibility.
     private void UpdateStatusTransferProgress(string? key,SchedulerJobSnapshot? snapshot)
     {
-        if(!IsVisibleTransfer(key)&&!(key?.StartsWith("ai:",StringComparison.Ordinal)==true))
+        if(!IsVisibleTransfer(key)&&!(key?.StartsWith("ai:",StringComparison.Ordinal)==true)&&!(key is not null&&_manualCancellation.ContainsKey(key)))
         {
             StatusTransferProgress.Visibility=Visibility.Collapsed;
             StatusTransferProgress.IsIndeterminate=false;

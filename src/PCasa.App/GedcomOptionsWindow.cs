@@ -50,6 +50,7 @@ internal sealed class GedcomOptionsWindow : Window
     public GedcomOptionsWindow(GedcomSettings? previous,IReadOnlyList<PersonRegister.GedcomSource> sources)
     {
         _previous=previous;
+        Directory.CreateDirectory(GedcomSettings.StandardFolder);
         Title="GEDCOM";Width=560;SizeToContent=SizeToContent.Height;
         ResizeMode=ResizeMode.NoResize;WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
@@ -84,7 +85,7 @@ internal sealed class GedcomOptionsWindow : Window
         var row=new DockPanel{Margin=new Thickness(0,0,0,12)};
         _browse.Content=UiLanguage.T("Ordner öffnen");_browse.Margin=new Thickness(6,0,0,0);
         DockPanel.SetDock(_browse,Dock.Right);row.Children.Add(_browse);
-        _path.Text=GedcomSettings.StandardFolder;_path.IsReadOnly=true;row.Children.Add(_path);root.Children.Add(row);
+        _path.Text=GedcomSettings.StandardFolder;_path.IsReadOnly=true;_path.ToolTip=_path.Text;row.Children.Add(_path);root.Children.Add(row);
         root.Children.Add(_active);
         if(previous is not null&&(_source.SelectedItem as SourceChoice)?.Key==previous.SourceKey)
             _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(previous);

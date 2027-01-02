@@ -97,6 +97,14 @@ internal sealed class AiOptionsWindow : Window
         }
         UpdateSetup();
         root.Children.Add(Divider());
+        root.Children.Add(new TextBlock{Text=UiLanguage.T("KI-Ergebnisse speichern im"),FontWeight=FontWeights.SemiBold});
+        var format=settings.SaveFormat;
+        foreach(var (value,label) in new[]{(AiSaveFormat.Source,"Quellformat"),(AiSaveFormat.Output,"KI-Ausgabeformat"),(AiSaveFormat.Ask,"Nachfragen")})
+        {
+            var choice=new RadioButton{Content=UiLanguage.T(label),GroupName="AiSaveFormat",IsChecked=format==value,Margin=new Thickness(0,3,0,0)};
+            choice.Checked+=(_,_)=>format=value;root.Children.Add(choice);
+        }
+        root.Children.Add(Divider());
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel = true, Margin = new Thickness(4) };
         var save = new Button { Content = UiLanguage.T("Speichern"), IsDefault = true, Margin = new Thickness(4) };
@@ -115,7 +123,7 @@ internal sealed class AiOptionsWindow : Window
                     if (enabled && encrypted.Length == 0) throw new InvalidOperationException("API-Schlüssel fehlt.");
                     providers[provider] = existing with { Enabled = enabled, ProtectedKey = encrypted };
                 }
-                SavedSettings = settings with { Providers = providers, Enabled=global.IsChecked==true };
+                SavedSettings = settings with { Providers = providers, Enabled=global.IsChecked==true,SaveFormat=format };
                 SavedSettings.Save(); DialogResult = true;
             }
             catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }

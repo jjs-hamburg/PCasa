@@ -12,7 +12,7 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private bool _aiBusy;
+    private bool _aiBusy,_aiViewerBusy;
     private sealed record AiReviewInfo(AiSelection Selection, decimal? Cost);
     private Button? _aiPromptSaveButton;
     private ColumnDefinition? _aiPromptSaveColumn;
@@ -102,7 +102,7 @@ public partial class MainWindow
             PcasaDialog.Show(this,"Bitte die laufende Bildbearbeitung zuerst speichern oder verwerfen.","KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Information);
             return;
         }
-        _aiBusy=true;
+        _aiBusy=_aiViewerBusy=true;
         var original=visible.LocalPath;
         var workId=Guid.NewGuid();
         var key="ai:request:"+workId.ToString("N");
@@ -228,7 +228,7 @@ public partial class MainWindow
             EndVisibleManualOperation(key);
             // If paid output could not be presented, retain it and report its path.
             if(!presented&&temporary is null&&reviewDirectory is not null)TryDeleteAiDirectory(reviewDirectory);
-            _aiBusy=false;
+            _aiBusy=_aiViewerBusy=false;
             if(!_shutdownStarted&&_viewerOpen)UpdateEditControls();
         }
     }
