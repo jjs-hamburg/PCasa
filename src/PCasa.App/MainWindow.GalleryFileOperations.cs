@@ -300,6 +300,7 @@ public partial class MainWindow
     private DurablePackageJournal? _manualProgressJournal;
     private string? _visibleManualActiveKey;
     private BrowseCacheProgressWindow? _visibleManualWindow;
+    private readonly Dictionary<string,Action> _manualCancellation=new(StringComparer.Ordinal);
 
     // Read-only UI projection across a continuous burst of durable Tag jobs.
     // Entries remain visible in this projection after each package finishes,
@@ -415,7 +416,7 @@ public partial class MainWindow
     // floating presenter's visibility.
     private void UpdateStatusTransferProgress(string? key,SchedulerJobSnapshot? snapshot)
     {
-        if(!IsVisibleTransfer(key))
+        if(!IsVisibleTransfer(key)&&!(key?.StartsWith("ai:",StringComparison.Ordinal)==true))
         {
             StatusTransferProgress.Visibility=Visibility.Collapsed;
             StatusTransferProgress.IsIndeterminate=false;
@@ -441,6 +442,12 @@ public partial class MainWindow
     // Keep the original three-argument entry point used by existing
     // Tag/GPS workflows and their WPF tests. Only restored folder scans
     // need to supply an immutable root directory.
+    private void BeginCancelableManualOperation(string key,string title,int total,Action cancel)
+    {
+        _manualCancellation[key]=cancel;
+        BeginVisibleManualOperation(key,title,total);
+    }
+
     private void BeginVisibleManualOperation(string key, string title, int total)
         => BeginVisibleManualOperationForDirectory(key, title, total, null);
 
@@ -532,6 +539,7 @@ public partial class MainWindow
         // never reappear after the window is reset.
         _lastManualThumbnailPath = null;
         _visibleManualWindow?.BeginManualOperation(item.Title, item.Total);
+        _visibleManualWindow?.SetManualCancellation(_manualCancellation.GetValueOrDefault(key));
         var latest = _scheduler.Snapshot().LastOrDefault(snapshot => snapshot.Key == key);
         if (latest is not null)
         {
@@ -749,6 +757,7 @@ public partial class MainWindow
 
     private void EndVisibleManualOperation(string key)
     {
+        _manualCancellation.Remove(key);
         if (!_visibleManualOperations.Remove(key)) return;
         if(_shutdownStarted||Dispatcher.HasShutdownStarted)
         {

@@ -109,9 +109,8 @@ public partial class MainWindow
         string? temporary=null;
         string? reviewDirectory=null;
         bool presented=false;
-        Window? progressWindow=null;
         using var cancel = new CancellationTokenSource();
-        bool finished=false,paidRequestAttempted=false;
+        bool paidRequestAttempted=false;
         try
         {
             if(await HasUnfinishedImageEditAsync(imageId))
@@ -119,6 +118,7 @@ public partial class MainWindow
             var settings=AiSettings.Load();
             if(!settings.AnyEnabled){if(settings.Enabled)AiOptions_Click(this,new RoutedEventArgs());return;}
             var library=AiPromptLibrary.Load(AiSettings.LibraryPath);
+            await AiProviderCatalog.RefreshAsync(AiSettings.Profile,cancel.Token);
             var client=new AiImageClient(AiHttp);
             var selector=new AiPromptWindow(settings,library,client){Owner=this};
             if(selector.ShowDialog()!=true||selector.Selection is not { } selected)return;
@@ -129,24 +129,12 @@ public partial class MainWindow
             var request=selected.Request;
             var provider=settings.For(request.Provider);
             var apiKey=provider.ReadKey();
-            var progressText=new TextBlock{Text="Warte auf Taskmanager …",TextWrapping=TextWrapping.Wrap};
-            var progress=new ProgressBar{IsIndeterminate=true,Height=9,Margin=new Thickness(0,8,0,8)};
-            var cancelButton=new Button{Content="Abbrechen",HorizontalAlignment=HorizontalAlignment.Right};
-            cancelButton.Click+=(_,_)=>{cancel.Cancel();cancelButton.IsEnabled=false;progressText.Text=paidRequestAttempted?"Abbruch angefordert – API-Kosten können bereits entstanden sein.":"Abbruch angefordert.";};
-            var panel=new StackPanel{Margin=new Thickness(12)};
-            panel.Children.Add(progressText);panel.Children.Add(progress);panel.Children.Add(cancelButton);
-            progressWindow=new Window{Title="KI-Bildbearbeitung – "+request.Model,Width=420,SizeToContent=SizeToContent.Height,Owner=this,
-                WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,Content=panel};
-            progressWindow.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");progressWindow.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-            progressWindow.Closing+=(_,e)=>{if(!finished){e.Cancel=true;cancel.Cancel();cancelButton.IsEnabled=false;}};
-            progressWindow.Show();
-            IsEnabled=false;
+            BeginCancelableManualOperation(key,"KI – "+request.Model,0,cancel.Cancel);
             ExternalEditSnapshot? snapshot=null;
             AiImageResult? result=null;
             void Phase(string phase)
             {
                 _scheduler.ReportProgress(key,phase,0,0,original);
-                if(!Dispatcher.HasShutdownStarted)_=Dispatcher.BeginInvoke(new Action(()=>progressText.Text=phase));
             }
             await _scheduler.EnqueueAsync(key,SchedulerPriority.ManualAction,async token=>
             {
@@ -178,8 +166,8 @@ public partial class MainWindow
                 Phase("Ergebnis wird angezeigt …");
             },cancellationToken:cancel.Token,workKind:SchedulerWorkKind.ExternalStaging,
                 sessionWrite:true,sessionTitle:"KI – "+request.Model,sessionPath:original,sessionTotal:0);
-            finished=true;progressWindow.Close();progressWindow=null;
-            if(result is null||snapshot is null||_shutdownStarted||cancel.IsCancellationRequested)return;
+            EndVisibleManualOperation(key);
+            if(result is null||snapshot is null||_shutdownStarted)return;
             reviewDirectory=Path.Combine(AiSettings.Profile,"AiReview",workId.ToString("N"));
             Directory.CreateDirectory(reviewDirectory);
             temporary=Path.Combine(reviewDirectory,"result."+AiImageClient.Extension(result.MimeType));
@@ -228,7 +216,7 @@ public partial class MainWindow
         {
             if(!_shutdownStarted)
             {
-                finished=true;progressWindow?.Close();progressWindow=null;IsEnabled=true;
+                EndVisibleManualOperation(key);
                 var message=ex.Message;
                 if(!presented&&temporary is not null&&File.Exists(temporary))
                     message+="\n\nKI-Ergebnis lokal erhalten: "+temporary;
@@ -237,8 +225,7 @@ public partial class MainWindow
         }
         finally
         {
-            finished=true;progressWindow?.Close();
-            IsEnabled=true;
+            EndVisibleManualOperation(key);
             // If paid output could not be presented, retain it and report its path.
             if(!presented&&temporary is null&&reviewDirectory is not null)TryDeleteAiDirectory(reviewDirectory);
             _aiBusy=false;

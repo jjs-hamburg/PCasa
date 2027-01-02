@@ -8,12 +8,12 @@ public static class AiSeriesPlan
 {
     // Provider documentation, 2027-01-02. Gemini 2.5's recommendation of
     // three images is not a hard API limit. Unknown limits are not invented.
-    public const long OpenAiImageBytes=50_000_000;
-    public const long GeminiInlineBytes=100_000_000;
-    public const long GeminiFileBytes=2_000_000_000;
-    public const long GeminiProjectBytes=20_000_000_000;
-    public static int MaxImages(AiProvider provider,string model) => provider==AiProvider.OpenAI?16:
-        AiModelCatalog.Family(model) is "gemini-nano-banana-3" or "gemini-nano-banana-2.1" or "gemini-3.1-flash-image" or "gemini-3-pro-image"?14:int.MaxValue;
+    public static long OpenAiImageBytes=>AiProviderCatalog.Current.OpenAiImageBytes;
+    public static long GeminiInlineBytes=>AiProviderCatalog.Current.GeminiInlineBytes;
+    public static long GeminiFileBytes=>AiProviderCatalog.Current.GeminiFileBytes;
+    public static long GeminiProjectBytes=>AiProviderCatalog.Current.GeminiProjectBytes;
+    public static int MaxImages(AiProvider provider,string model) =>
+        AiProviderCatalog.Find(model)?.MaxImages??(provider==AiProvider.OpenAI?AiProviderCatalog.Current.OpenAiMaxImages:int.MaxValue);
 
     public static void ValidateSelection(AiProcessingMode mode,AiProvider provider,string model,int targets,int references,bool enforceLimit=true)
     {
@@ -58,7 +58,14 @@ public static class AiSeriesPlan
         if(job.Provider==AiProvider.OpenAI?largest>=limit:largest>limit)
             throw new AiRequestLimitException($"Anbieterlimit: Bildgröße {largest/1_000_000.0:F2} MB, Dateilimit {(job.Provider==AiProvider.OpenAI?"unter ":"")}{limit/1_000_000} MB.");
         if(job.Provider==AiProvider.Gemini&&images.Sum(i=>i.Bytes.LongLength)>GeminiProjectBytes)
-            throw new AiRequestLimitException("Die Bilddaten überschreiten das Gemini-Dateispeicherlimit von 20 GB pro Projekt.");
+            throw new AiRequestLimitException($"Die Bilddaten überschreiten das Gemini-Dateispeicherlimit von {GeminiProjectBytes/1_000_000_000.0:F2} GB pro Projekt.");
+    }
+
+    public static int[] ReferenceIndices(int processed)
+    {
+        if(processed<=0)return [];
+        if(processed<=3)return Enumerable.Range(0,processed).ToArray();
+        return [0,(processed-1)/2,processed-1];
     }
 
     // Never reorder the user's gallery selection or remove reference images.

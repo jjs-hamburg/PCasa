@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <EmbeddedResource Include="Services/Ai/provider-catalog.json" LogicalName="PCasa.Ai.ProviderCatalog.json" />
     <InternalsVisibleTo Include="PCasa.App" />
     <InternalsVisibleTo Include="PCasa.Imaging" />
     <InternalsVisibleTo Include="PCasa.CatalogTests" />

@@ -22,9 +22,8 @@ public partial class MainWindow
         var key="ai:request:"+batchId.ToString("N");
         var directory=Path.Combine(AiSettings.Profile,"AiReview",batchId.ToString("N"));
         var reviews=new List<ExternalEditReview>();
-        Window? progressWindow=null;
         using var cancel=new CancellationTokenSource();
-        bool finished=false,bulkAdmissionPending=false;
+        bool bulkAdmissionPending=false;
         try
         {
             var images=await Task.Run(()=>
@@ -41,6 +40,7 @@ public partial class MainWindow
                     throw new InvalidOperationException("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen: "+image.FileName);
             var settings=AiSettings.Load();
             if(!settings.AnyEnabled){if(settings.Enabled)AiOptions_Click(this,new RoutedEventArgs());return;}
+            await AiProviderCatalog.RefreshAsync(AiSettings.Profile,cancel.Token);
             var client=new AiImageClient(AiHttp);
             var selector=new AiPromptWindow(settings,AiPromptLibrary.Load(AiSettings.LibraryPath),client,paths){Owner=this};
             if(selector.ShowDialog()!=true||selector.Selection is not { } selected)return;
@@ -53,24 +53,11 @@ public partial class MainWindow
                 throw new InvalidOperationException("Zielbilder dürfen nicht gleichzeitig Referenzbilder sein.");
             AiSeriesPlan.ValidateSelection(selected.Mode,template.Provider,template.Model,paths.Length,references.Length,enforceLimit:false);
             var apiKey=settings.For(template.Provider).ReadKey();
-            var progressText=new TextBlock{Text="Warte auf Taskmanager …",TextWrapping=TextWrapping.Wrap};
-            var progress=new ProgressBar{Minimum=0,Maximum=paths.Length,Height=9,Margin=new Thickness(0,8,0,8)};
-            var cancelButton=new Button{Content="Abbrechen",HorizontalAlignment=HorizontalAlignment.Right};
-            cancelButton.Click+=(_,_)=>{cancel.Cancel();cancelButton.IsEnabled=false;};
-            var panel=new StackPanel{Margin=new Thickness(12)};
-            panel.Children.Add(progressText);panel.Children.Add(progress);panel.Children.Add(cancelButton);
-            progressWindow=new Window{Title="KI – "+template.Model,Width=440,SizeToContent=SizeToContent.Height,Owner=this,
-                WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,Content=panel};
-            progressWindow.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
-            progressWindow.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-            progressWindow.Closing+=(_,e)=>{if(!finished){e.Cancel=true;cancel.Cancel();cancelButton.IsEnabled=false;}};
-            progressWindow.Show();IsEnabled=false;
+            BeginCancelableManualOperation(key,"KI – "+template.Model,paths.Length,cancel.Cancel);
             int runCount=paths.Length;
             void Phase(int index,string phase)
             {
                 _scheduler.ReportProgress(key,phase,index,runCount,index<runCount?paths[index]:null);
-                if(!Dispatcher.HasShutdownStarted)_=Dispatcher.BeginInvoke(new Action(()=>
-                {progress.Maximum=runCount;progress.Value=index;progressText.Text=$"{Math.Min(index+1,runCount)}/{runCount} · {phase}";}));
             }
             Exception? processingError=null;
             bool declined=false,paidRequestAttempted=false;
@@ -80,61 +67,70 @@ public partial class MainWindow
                 await _scheduler.EnqueueAsync(key,SchedulerPriority.ManualAction,async token=>
                 {
                     Directory.CreateDirectory(directory);
-                    // Preflight freezes the actual upload bytes before any
-                    // paid request. Individual mode spools to disk instead of
-                    // holding an arbitrarily large gallery selection in RAM.
-                    (ExternalEditSnapshot Snapshot,AiImageInput Input)[]? prepared=null;
+                    // Spool immutable inputs once; only one bounded context is loaded at a time.
+                    Directory.CreateDirectory(spool);
                     var individual=new List<(ExternalEditSnapshot Snapshot,string Path,string Mime)>();
-                    AiImageInput[] refs=[];
-                    AiImageInput[] inputs=[];
-                    string? reason=null;
+                    var refs=references.Select(path=>PrepareAiSource(path,Guid.NewGuid(),token).Input).ToArray();
                     Phase(0,"Bilddaten und Anbieterlimits werden geprüft …");
-                    if(selected.Mode!=AiProcessingMode.Individual)
-                    {
-                        int max=AiSeriesPlan.MaxImages(template.Provider,template.Model);
-                        int provisional=Math.Min(paths.Length,Math.Max(0,max-references.Length));
-                        int minimum=selected.Mode==AiProcessingMode.Series?2:1;
-                        if(provisional<minimum)
-                            throw new AiRequestLimitException($"Anbieterlimit: {max} Eingabebilder einschließlich {references.Length} Referenzen. Keine gültige Zielbildauswahl möglich.");
-                        if(provisional<paths.Length)reason=$"Anbieterlimit: {max} Eingabebilder einschließlich Referenzen.";
-                        prepared=paths.Take(provisional).Select(path=>PrepareAiSource(path,Guid.NewGuid(),token)).ToArray();
-                        inputs=prepared.Select(p=>p.Input).ToArray();
-                        refs=references.Select(path=>PrepareAiSource(path,Guid.NewGuid(),token).Input).ToArray();
-                        var fit=AiSeriesPlan.FitPrefix(template,selected.Mode,inputs,refs);
-                        runCount=fit.Count;reason=fit.Reason??reason;
-                        inputs=inputs.Take(runCount).ToArray();
-                    }
-                    else
-                    {
-                        Directory.CreateDirectory(spool);
-                        for(int i=0;i<paths.Length;i++)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            var source=PrepareAiSource(paths[i],Guid.NewGuid(),token);
-                            try{AiSeriesPlan.ValidateRequest(template with {Input=source.Input});}
-                            catch(AiRequestLimitException ex){runCount=i;reason=ex.Message;break;}
-                            var file=Path.Combine(spool,i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                            File.WriteAllBytes(file,source.Input.Bytes);
-                            individual.Add((source.Snapshot,file,source.Input.MimeType));
-                        }
-                    }
-                    if(runCount==0)throw new AiRequestLimitException(reason??"Keine gültige Bildauswahl möglich.");
-                    if(runCount<paths.Length)
+                    for(int i=0;i<paths.Length;i++)
                     {
                         token.ThrowIfCancellationRequested();
-                        var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(progressWindow!,
-                            $"{reason}\n\nVon den {paths.Length} ausgewählten Bildern müssen die letzten {paths.Length-runCount} Bilder weggelassen werden.\nMöchten Sie die ersten {runCount} Bilder verarbeiten?",
-                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No,
-                            new Dictionary<MessageBoxResult,string>{[MessageBoxResult.Yes]="Verarbeiten",[MessageBoxResult.No]="Abbrechen"}));
-                        if(answer!=MessageBoxResult.Yes){declined=true;return;}
+                        var source=PrepareAiSource(paths[i],Guid.NewGuid(),token);
+                        AiSeriesPlan.ValidateRequest(template with {Input=source.Input});
+                        var file=Path.Combine(spool,i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        File.WriteAllBytes(file,source.Input.Bytes);
+                        individual.Add((source.Snapshot,file,source.Input.MimeType));
                     }
-                    for(int i=0;i<runCount;i++)
+                    AiImageInput Read(int index)=>new(File.ReadAllBytes(individual[index].Path),individual[index].Mime);
+                    var groups=new List<(int Start,int Count)>();
+                    int max=AiSeriesPlan.MaxImages(template.Provider,template.Model);
+                    if(selected.Mode==AiProcessingMode.Individual)groups.Add((0,paths.Length));
+                    else
+                    {
+                        for(int start=0;start<paths.Length;)
+                        {
+                            int reserved=start==0?0:Math.Min(3,start);
+                            int capacity=Math.Min(paths.Length-start, max-refs.Length-reserved);
+                            if(capacity<=0)throw new AiRequestLimitException("Anbieterlimit lässt keinen weiteren Run mit Referenzbildern zu.");
+                            // A final singleton is a valid target with the prior results as references.
+                            var mode=selected.Mode==AiProcessingMode.Series&&start>0?AiProcessingMode.References:selected.Mode;
+                            var fit=AiSeriesPlan.FitPrefix(template,mode,
+                                Enumerable.Range(start,capacity).Select(Read).ToArray(),
+                                start==0?refs:refs.Concat(Enumerable.Range(0,reserved).Select(Read)).ToArray());
+                            if(fit.Count==0)throw new AiRequestLimitException(fit.Reason??"Keine gültige Bildauswahl möglich.");
+                            groups.Add((start,fit.Count));start+=fit.Count;
+                        }
+                    }
+                    if(groups.Count>1)
+                    {
+                        var price=AiPricing.ImageOutputUsd(template.Provider,template.Model,template.Resolution,template.Quality);
+                        var estimatedCharge=price is decimal p?$"Bild-Ausgaben ca. {p*paths.Length:F5} USD + Eingaben/Text.":"Gesamtkosten nicht zuverlässig vorab ermittelbar.";
+                        var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(this,
+                            $"Anbieterlimit: {max} Bilder einschließlich Referenzen.\n{paths.Length} Ziele in {groups.Count} Runs; bis zu drei bearbeitete Referenzen pro Folgerun.\n{estimatedCharge}\nNur die ersten {groups[0].Count} Bilder oder alle Runs verarbeiten?",
+                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNoCancel,MessageBoxImage.Question,MessageBoxResult.Cancel,
+                            new Dictionary<MessageBoxResult,string>{[MessageBoxResult.Yes]="Alle Runs",[MessageBoxResult.No]="Erster Run",[MessageBoxResult.Cancel]="Abbrechen"}));
+                        if(answer==MessageBoxResult.Cancel){declined=true;return;}
+                        if(answer==MessageBoxResult.No){groups.RemoveRange(1,groups.Count-1);runCount=groups[0].Count;}
+                    }
+                    foreach(var group in groups)
+                    {
+                    var anchors=group.Start==0?Array.Empty<AiImageInput>():
+                        AiSeriesPlan.ReferenceIndices(group.Start).Select(j=>
+                        {
+                            var file=reviews[j].ResultPath!;
+                            return new AiImageInput(File.ReadAllBytes(file),Path.GetExtension(file).ToLowerInvariant() switch {".png"=>"image/png",".webp"=>"image/webp",_=>"image/jpeg"});
+                        }).ToArray();
+                    var runRefs=refs.Concat(anchors).ToArray();
+                    var inputs=selected.Mode==AiProcessingMode.Individual?Array.Empty<AiImageInput>():
+                        Enumerable.Range(group.Start,group.Count).Select(Read).ToArray();
+                    var modeForRun=selected.Mode==AiProcessingMode.Series&&group.Start>0?AiProcessingMode.References:selected.Mode;
+                    for(int i=group.Start;i<group.Start+group.Count;i++)
                     {
                         token.ThrowIfCancellationRequested();
                         Phase(i,"Bild wird vorbereitet …");
-                        var source=prepared is null?(Snapshot:individual[i].Snapshot,Input:new AiImageInput(File.ReadAllBytes(individual[i].Path),individual[i].Mime)):prepared[i];
-                        var request=prepared is null?template with {Input=source.Input}:
-                            AiSeriesPlan.ForTarget(template,selected.Mode,inputs,i,refs);
+                        var source=(Snapshot:individual[i].Snapshot,Input:Read(i));
+                        var request=selected.Mode==AiProcessingMode.Individual?template with {Input=source.Input}:
+                            AiSeriesPlan.ForTarget(template,modeForRun,inputs,i-group.Start,runRefs);
                         int current=i;
                         var result=await client.ExecuteAsync(request,apiKey,new InlineAiProgress(phase=>
                         {
@@ -163,24 +159,25 @@ public partial class MainWindow
                         // to the user-provided prompt. The first target's edited
                         // result substitutes its original as series context;
                         // target identities and request count remain unchanged.
-                        if(i==0&&prepared is not null&&inputs.Length>1)
+                        if(i==group.Start&&inputs.Length>1)
                         {
                             var anchor=new AiImageInput(result.Bytes,result.MimeType);
                             var candidate=inputs.ToArray();candidate[0]=anchor;
                             try
                             {
-                                AiSeriesPlan.ValidateRequest(AiSeriesPlan.ForTarget(template,selected.Mode,candidate,1,refs));
+                                AiSeriesPlan.ValidateRequest(AiSeriesPlan.ForTarget(template,modeForRun,candidate,1,runRefs));
                                 inputs=candidate;
                             }
                             catch(ArgumentException){} // the unchanged source context remains valid
                         }
                         Phase(i+1,"Ergebnis lokal gespeichert");
                     }
+                    }
                 },cancellationToken:cancel.Token,workKind:SchedulerWorkKind.ExternalStaging,
                     sessionWrite:true,sessionTitle:"KI – "+template.Model,sessionPath:paths[0],sessionTotal:paths.Length);
             }
             catch(Exception ex){processingError=ex;}
-            finally{TryDeleteAiDirectory(spool);finished=true;progressWindow.Close();progressWindow=null;IsEnabled=true;}
+            finally{TryDeleteAiDirectory(spool);EndVisibleManualOperation(key);}
             if(declined){TryDeleteAiDirectory(directory);return;}
             if(_shutdownStarted)return;
             if(processingError is not null)
@@ -272,8 +269,8 @@ public partial class MainWindow
         }
         finally
         {
-            finished=true;progressWindow?.Close();
-            IsEnabled=true;_aiBusy=false;
+            EndVisibleManualOperation(key);
+            _aiBusy=false;
             if(bulkAdmissionPending){_cropSavePending=false;ReplayCloseAfterEditAdmission();}
         }
     }

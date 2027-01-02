@@ -334,6 +334,19 @@ public partial class BrowseCacheProgressWindow : Window
         RevealActiveProgress();
     }
 
+    private Action? _manualCancellation;
+    public void SetManualCancellation(Action? cancel)
+    {
+        _manualCancellation=cancel;
+        ManualCancelButton.Visibility=cancel is null?Visibility.Collapsed:Visibility.Visible;
+        ManualCancelButton.IsEnabled=true;
+    }
+    private void ManualCancel_Click(object sender,RoutedEventArgs e)
+    {
+        ManualCancelButton.IsEnabled=false;
+        _manualCancellation?.Invoke();
+    }
+
     public void BeginManualOperation(string name, int total)
     {
         if (_finished || Dispatcher.HasShutdownStarted) return;
@@ -491,6 +504,7 @@ public partial class BrowseCacheProgressWindow : Window
     public void EndManualOperation()
     {
         if (!_manualPresentationActive) return;
+        SetManualCancellation(null);
         _manualPresentationActive = false;
         _showingScanDuringManualWait = false;
         _lastManualSnapshot = null;

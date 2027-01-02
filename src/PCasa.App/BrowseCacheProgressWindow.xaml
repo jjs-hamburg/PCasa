@@ -51,6 +51,7 @@
                         Padding="6,1" FontSize="10"
                         Style="{StaticResource PcasaStatusButtonStyle}"
                         Click="Hide_Click" />
+                <Button x:Name="ManualCancelButton" Content="{loc:Tr Key='Abbrechen'}" DockPanel.Dock="Right" Visibility="Collapsed" Padding="6,1" Margin="0,0,4,0" Click="ManualCancel_Click"/>
                 <TextBlock x:Name="FolderPathText" Text=""
                            FontSize="10" Opacity="0.75"
                            TextTrimming="CharacterEllipsis"

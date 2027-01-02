@@ -1,0 +1,24 @@
+{
+  "Date":"29.12.2026",
+  "OpenAiMaxImages":16,
+  "OpenAiImageBytes":50000000,
+  "GeminiInlineBytes":100000000,
+  "GeminiFileBytes":2000000000,
+  "GeminiProjectBytes":20000000000,
+  "OpenAiImageInputRate":8,
+  "OpenAiTextRate":5,
+  "OpenAiOutputRate":30,
+  "Models":{
+    "gpt-image-2":{"Description":"Bildgenerierung und Bearbeitung mit flexibler Bildgröße und hoher Eingabetreue; ältere Modellgeneration.","Grid":"old"},
+    "gpt-image-2.5-flare":{"Description":"Schnelle Bildgenerierung und interaktive Bearbeitung.","Grid":"standard"},
+    "gpt-image-2.5-sunburst":{"Description":"Präzise Bildbearbeitung und anspruchsvolle Details · Qualität vor Geschwindigkeit.","Grid":"standard"},
+    "gpt-image-2.6-flare":{"Description":"Schnelle Bildgenerierung und interaktive Bearbeitung.","Grid":"current"},
+    "gpt-image-2.6-sunburst":{"Description":"Präzise Bildbearbeitung und anspruchsvolle Details · Qualität vor Geschwindigkeit.","Grid":"current"},
+    "gemini-nano-banana-3":{"MaxImages":14,"Description":"Bildgenerierung und Bearbeitung, Ausgabe bis 8K.","Sizes":["1K","2K","4K","8K"],"Output":{"1K":0.0336,"2K":0.0504,"4K":0.113,"8K":0.3402},"Rates":[1.5,7.5,30]},
+    "gemini-nano-banana-2.1":{"MaxImages":14,"Description":"Bildgenerierung und Bearbeitung, Ausgabe bis 4K.","Sizes":["1K","2K","4K"],"Output":{"1K":0.0336,"2K":0.0504,"4K":0.113,"8K":0.3402},"Rates":[1.5,7.5,30]},
+    "gemini-3.1-flash-image":{"MaxImages":14,"Description":"Allround-Modell für Bildgenerierung und Bearbeitung mit ausgewogenem Verhältnis von Qualität, Kosten und Latenz.","Sizes":["1K","2K","4K"],"Output":{"512":0.045,"1K":0.067,"2K":0.101,"4K":0.151},"Rates":[0.5,3,60]},
+    "gemini-3.1-flash-lite-image":{"Output":{"1K":0.0336},"Rates":[0.25,1.5,30]},
+    "gemini-3-pro-image":{"MaxImages":14,"Description":"Professionelle Bildproduktion und komplexe Anweisungen.","Sizes":["1K","2K","4K"],"Output":{"1K":0.134,"2K":0.134,"4K":0.24},"Rates":[2,12,120]},
+    "gemini-2.5-flash-image":{"Description":"Schnelle kreative Bildbearbeitung und Generierung mit geringer Latenz.","Output":{"1K":0.039}}
+  }
+}
