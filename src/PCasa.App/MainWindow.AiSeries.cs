@@ -94,11 +94,20 @@ public partial class MainWindow
                     }
                     AiImageInput Read(int index)=>new(File.ReadAllBytes(individual[index].Path),individual[index].Mime);
                     int max=AiSeriesPlan.MaxImages(template.Provider,template.Model);
-                    var groups=AiSeriesPlan.PlanRuns(template,selected.Mode,runCount,Read,refs);
+                    var groups=AiSeriesPlan.PlanRuns(template,selected.Mode,runCount,Read,refs,allowPrefix:true);
+                    int possible=groups.Sum(g=>g.Count);
+                    if(possible<runCount)
+                    {
+                        var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(this,
+                            $"Die letzten {runCount-possible} Bilder passen mit den erforderlichen Referenzen in keinen weiteren Run. Die ersten {possible} Bilder verarbeiten?",
+                            "KI-Mehrfachverarbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No));
+                        if(answer!=MessageBoxResult.Yes){declined=true;return;}
+                        runCount=possible;
+                    }
                     if(groups.Count>1)
                     {
                         var price=AiPricing.ImageOutputUsd(template.Provider,template.Model,template.Resolution,template.Quality);
-                        var estimatedCharge=price is decimal p?$"Bild-Ausgaben ca. {p*runCount:F5} USD + Eingaben/Text.":"Gesamtkosten nicht zuverlässig vorab ermittelbar.";
+                        var estimatedCharge=price is decimal p?$"Alle Runs: Bild-Ausgaben ca. {p*runCount:F5} USD; erster Run: ca. {p*groups[0].Count:F5} USD (jeweils + Eingaben/Text).":"Gesamtkosten nicht zuverlässig vorab ermittelbar.";
                         var answer=await Dispatcher.InvokeAsync(()=>PcasaDialog.Show(this,
                             $"Anbieterlimit: {max} Bilder einschließlich Referenzen.\n{runCount} Ziele in {groups.Count} Runs; bis zu drei bearbeitete Referenzen pro Folgerun.\n{estimatedCharge}\nNur die ersten {groups[0].Count} Bilder oder alle Runs verarbeiten?",
                             "KI-Mehrfachverarbeitung",MessageBoxButton.YesNoCancel,MessageBoxImage.Question,MessageBoxResult.Cancel,

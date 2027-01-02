@@ -73,7 +73,7 @@ public static class AiSeriesPlan
     }
 
     public static List<(int Start,int Count)> PlanRuns(AiImageRequest template,AiProcessingMode mode,
-        int targetCount,Func<int,AiImageInput> read,IReadOnlyList<AiImageInput> references)
+        int targetCount,Func<int,AiImageInput> read,IReadOnlyList<AiImageInput> references,bool allowPrefix=false)
     {
         ValidateSelection(mode,template.Provider,template.Model,targetCount,references.Count,false);
         var groups=new List<(int Start,int Count)>();
@@ -84,11 +84,13 @@ public static class AiSeriesPlan
             var previous=start==0?(Start:0,Count:0):groups[^1];
             int reserved=ReferenceCount(previous.Count,max,references.Count);
             int capacity=Math.Min(targetCount-start,max-references.Count-reserved);
-            if(capacity<=0)throw new AiRequestLimitException("Anbieterlimit lässt keinen weiteren Run zu.");
+            if(capacity<=0)
+            {if(allowPrefix&&groups.Count>0)break;throw new AiRequestLimitException("Anbieterlimit lässt keinen weiteren Run zu.");}
             var runMode=mode==AiProcessingMode.Series&&start>0?AiProcessingMode.References:mode;
             var fit=FitPrefix(template,runMode,Enumerable.Range(start,capacity).Select(read).ToArray(),
                 references.Concat(ReferenceIndices(previous.Count,reserved).Select(j=>read(previous.Start+j))).ToArray());
-            if(fit.Count==0)throw new AiRequestLimitException(fit.Reason??"Keine gültige Bildauswahl möglich.");
+            if(fit.Count==0)
+            {if(allowPrefix&&groups.Count>0)break;throw new AiRequestLimitException(fit.Reason??"Keine gültige Bildauswahl möglich.");}
             groups.Add((start,fit.Count));start+=fit.Count;
         }
         return groups;

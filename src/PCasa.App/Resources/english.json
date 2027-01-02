@@ -1819,5 +1819,10 @@
   "Keine externen Programme eingerichtet.": "No external programs configured.",
   "Externe Programme einrichten": "Configure external programs",
   "KI-Prompt-Bibliothek": "AI prompt library",
-  "Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.": "Drag a topic to reorder; Shift+drag to move as a subtopic."
+  "Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.": "Drag a topic to reorder; Shift+drag to move as a subtopic.",
+  "Pfad kopieren": "Copy path",
+  "KI-Ergebnisse speichern im": "Save AI results in",
+  "Quellformat": "Source format",
+  "KI-Ausgabeformat": "AI output format",
+  "KI-Ergebnisse speichern": "Save AI results"
 }
