@@ -671,8 +671,9 @@
                          its intrinsic text width + 8px per side + 12px gap.
                          The first caption starts 13+8=21px from the edge.
                          Keep all four menu labels naturally sized in DE/EN. -->
-                    <MenuItem Header="{loc:Tr Key='Datei'}" Margin="0,0,12,0" HorizontalAlignment="Left">
+                    <MenuItem Header="{loc:Tr Key='Datei'}" Margin="0,0,12,0" HorizontalAlignment="Left" SubmenuOpened="FileMenu_SubmenuOpened">
                         <MenuItem Header="{loc:Tr Key='Neues Fenster'}" Click="NewWorkspaceWindow_Click"/>
+                        <MenuItem x:Name="NewVirtualFolderMenuItem" Header="{loc:Tr Key='Neuer virtueller Ordner'}" Click="NewVirtualFolder_Click"/>
                         <MenuItem Header="{loc:Tr Key='Beenden'}" Click="FileExit_Click"/>
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Bearbeiten'}" Margin="0,0,12,0"

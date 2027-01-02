@@ -3,8 +3,64 @@ using PCasa.App.Services;
 
 internal static class VirtualFolderTests
 {
+    private static void VerifyInitialMembership(string parent)
+    {
+        var root=Directory.CreateDirectory(Path.Combine(parent,"virtual-creation")).FullName;
+        var source=Directory.CreateDirectory(Path.Combine(root,"photos")).FullName;
+        var child=Directory.CreateDirectory(Path.Combine(source,"child")).FullName;
+        var sibling=Directory.CreateDirectory(Path.Combine(root,"photos-other")).FullName;
+        var paths=new[]{Path.Combine(source,"a.jpg"),Path.Combine(source,"b.jpg"),
+            Path.Combine(child,"c.jpg"),Path.Combine(sibling,"d.jpg")};
+        foreach(var path in paths)File.WriteAllText(path,Path.GetFileName(path));
+        var db=new LocalDatabase(Path.Combine(root,"catalog.db"));db.Initialize();
+        var folders=new FolderRepository(db);folders.Add(source);folders.Add(sibling);
+        var catalog=new ImageCatalogRepository(db);
+        var scanner=new FolderScanner(catalog,new TestImportMedia(root),folders,
+            new BrowseThumbnailProfileRepository(db),()=>new TestExifReader());
+        foreach(var owner in folders.GetAll())
+            if(scanner.Scan(owner).Failed!=0)throw new Exception("Could not import creation fixture.");
+        var ids=paths.Select(path=>catalog.GetImageId(path)??throw new Exception("Missing fixture image.")).ToArray();
+        var sourceId=catalog.GetImagePhotoFolderId(ids[0])??throw new Exception("Missing folder identity.");
+        var repo=new VirtualFolderRepository(db);
+        var direct=repo.CreateUnique(null,"Album",sourceId);
+        if(!repo.ReadDirectIds(direct).SetEquals(ids.Take(2)))
+            throw new Exception("Physical folder creation omitted direct images or included another folder.");
+        var selected=repo.CreateUnique(null,"Album",selectedImages:new[]{ids[1],ids[3],ids[1],long.MaxValue});
+        if(!repo.ReadDirectIds(selected).SetEquals(new[]{ids[1],ids[3]})||
+            repo.ReadFolders().Single(f=>f.Id==selected).Name!="Album (2)")
+            throw new Exception("Gallery creation did not preserve the distinct selected catalog identities.");
+        var empty=repo.CreateUnique(null,"Empty");
+        if(repo.ReadDirectIds(empty).Count!=0)throw new Exception("Empty creation inherited selection.");
+        // Simulate an initial membership failure after the album INSERT.
+        // Both must roll back together instead of leaving an empty shell.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="CREATE TRIGGER test_virtual_creation_failure BEFORE INSERT ON virtual_folder_images BEGIN SELECT RAISE(ABORT,'test failure'); END";
+            cmd.ExecuteNonQuery();
+        }
+        try
+        {
+            bool failed=false;
+            try{repo.CreateUnique(null,"Failed",sourceId);}
+            catch(Microsoft.Data.Sqlite.SqliteException){failed=true;}
+            if(!failed||repo.ReadFolders().Any(f=>f.Name=="Failed"))
+                throw new Exception("Failed virtual creation left a partial album.");
+        }
+        finally
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="DROP TRIGGER test_virtual_creation_failure";cmd.ExecuteNonQuery();
+        }
+        if(!repo.ReadDirectIds(direct).SetEquals(ids.Take(2))||
+            !paths.All(path=>File.ReadAllText(path)==Path.GetFileName(path))||
+            catalog.CountAll()!=4)
+            throw new Exception("Creating virtual folders changed originals or other memberships.");
+        Console.WriteLine("PASS: Atomic virtual creation from exact folder, selected images or empty source.");
+    }
+
     public static void Run(string parent)
     {
+        VerifyInitialMembership(parent);
         var root=Directory.CreateDirectory(Path.Combine(parent,"virtual-folders")).FullName;
         var photos=Directory.CreateDirectory(Path.Combine(root,"photos")).FullName;
         var path=Path.Combine(photos,"existing.jpg");

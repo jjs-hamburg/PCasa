@@ -369,18 +369,29 @@ public partial class MainWindow
         }
     }
 
-    private async Task CreateVirtualFolderAsync(string parent,FolderTreeTag? physical=null)
+    private bool CanCreateVirtualFolder => _appearance.VirtualFoldersEnabled &&
+        !FaceFileOperationsBlocked && !_viewerOpen && !_shutdownStarted;
+
+    private void FileMenu_SubmenuOpened(object sender,RoutedEventArgs e)
     {
+        NewVirtualFolderMenuItem.Visibility=_appearance.VirtualFoldersEnabled?Visibility.Visible:Visibility.Collapsed;
+        NewVirtualFolderMenuItem.IsEnabled=CanCreateVirtualFolder;
+    }
+
+    private async void NewVirtualFolder_Click(object sender,RoutedEventArgs e)
+        => await CreateVirtualFolderAsync("");
+
+    private async Task CreateVirtualFolderAsync(string parent,FolderTreeTag? physical=null,
+        long[]? selectedImages=null)
+    {
+        if(!CanCreateVirtualFolder)return;
         try
         {
             string baseName=physical is null?UiLanguage.T("Neuer Ordner"):
                 Path.GetFileName(Path.TrimEndingDirectorySeparator(physical.FullPath))+_appearance.VirtualFolderSuffix;
             if(string.IsNullOrWhiteSpace(baseName))baseName=UiLanguage.T("Neuer Ordner");
             var repo=new VirtualFolderRepository(_database);
-            var names=repo.ReadFolders().Where(f=>(f.ParentId??"")==parent).Select(f=>f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            string name=baseName;int n=1;
-            while(names.Contains(name))name=baseName+" ("+ ++n +")";
-            var id=await Task.Run(()=>repo.Create(parent,name));
+            var id=await Task.Run(()=>repo.CreateUnique(parent,baseName,physical?.PhotoFolderId,selectedImages));
             if(physical is not null)
             {
                 var kind=_appearance.VirtualFolderPlacement;
@@ -453,9 +464,12 @@ public partial class MainWindow
 
     private void AddVirtualAssignmentMenu(ContextMenu menu,long[] ids)
     {
-        if(!_appearance.VirtualFoldersEnabled)return;
+        if(!_appearance.VirtualFoldersEnabled||ids.Length==0)return;
+        var create=new MenuItem{Header=UiLanguage.T("Virtuellen Ordner erstellen"),IsEnabled=CanCreateVirtualFolder};
+        create.Click+=async (_,_)=>await CreateVirtualFolderAsync("",selectedImages:ids);
+        menu.Items.Add(create);
         var folders=new VirtualFolderRepository(_database).ReadFolders();
-        if(folders.Length==0||ids.Length==0)return;
+        if(folders.Length==0)return;
         var children=folders.ToLookup(f=>f.ParentId??"");
         var root=new MenuItem{Header=UiLanguage.T("Zu virtuellem Ordner hinzufügen")};
         void Add(ItemsControl parent,string id)

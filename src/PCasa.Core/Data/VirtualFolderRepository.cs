@@ -38,10 +38,58 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     }
 
     public string Create(string? parent,string name)
+        => CreateCore(parent,name,false,null,null);
+
+    // Every UI creation path uses this operation. The name, folder and
+    // initial membership are committed together, never as an empty album
+    // followed by a second write. Physical input is the exact photo-folder
+    // identity, not a filtered gallery or a filesystem traversal.
+    public string CreateUnique(string? parent,string name,long? photoFolderId=null,
+        IReadOnlyCollection<long>? selectedImages=null)
+        => CreateCore(parent,name,true,photoFolderId,selectedImages);
+
+    private string CreateCore(string? parent,string name,bool uniqueName,
+        long? photoFolderId,IReadOnlyCollection<long>? selectedImages)
     {
         Validate(name);
+        if(photoFolderId.HasValue&&selectedImages is not null)
+            throw new ArgumentException("Choose one virtual folder source.");
         string id=Guid.NewGuid().ToString("N");
-        Write("INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)",("$id",id),("$parent",string.IsNullOrEmpty(parent)?DBNull.Value:parent),("$name",name));
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();
+        using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;
+        var parentValue=string.IsNullOrEmpty(parent)?DBNull.Value:(object)parent;
+        if(uniqueName)
+        {
+            cmd.CommandText="SELECT name FROM virtual_folders WHERE COALESCE(parent_id,'')=COALESCE($parent,'')";
+            cmd.Parameters.AddWithValue("$parent",parentValue);
+            var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using(var rows=cmd.ExecuteReader())while(rows.Read())names.Add(rows.GetString(0));
+            var baseName=name;int n=1;
+            while(names.Contains(name))name=baseName+" ("+ ++n +")";
+            cmd.Parameters.Clear();
+        }
+        cmd.CommandText="INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)";
+        cmd.Parameters.AddWithValue("$id",id);
+        cmd.Parameters.AddWithValue("$parent",parentValue);
+        cmd.Parameters.AddWithValue("$name",name);
+        cmd.ExecuteNonQuery();
+        if(photoFolderId is long source)
+        {
+            cmd.Parameters.Clear();
+            cmd.CommandText="""
+                INSERT INTO virtual_folder_images(folder_id,image_id)
+                SELECT $root,id FROM images WHERE photo_folder_id=$source
+                """;
+            cmd.Parameters.AddWithValue("$root",id);
+            cmd.Parameters.AddWithValue("$source",source);
+            cmd.ExecuteNonQuery();
+        }
+        else if(selectedImages is not null)
+            ChangeMembership(cmd,id,selectedImages,false);
+        tx.Commit();
         return id;
     }
 
@@ -185,12 +233,18 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         using var tx=c.BeginTransaction();
         using var cmd=c.CreateCommand();
         cmd.Transaction=tx;
+        ChangeMembership(cmd,folder,ids,remove);
+        tx.Commit();
+    }
+
+    private static void ChangeMembership(SqliteCommand cmd,string folder,IEnumerable<long> ids,bool remove)
+    {
+        cmd.Parameters.Clear();
         cmd.CommandText=remove?"DELETE FROM virtual_folder_images WHERE folder_id=$root AND image_id=$id":
             "INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id) SELECT $root,id FROM images WHERE id=$id";
         cmd.Parameters.AddWithValue("$root",folder);
         var parameter=cmd.Parameters.Add("$id",SqliteType.Integer);
         foreach(long id in ids.Distinct()){parameter.Value=id;cmd.ExecuteNonQuery();}
-        tx.Commit();
     }
 
     public Plan ReadPlan(string root)
