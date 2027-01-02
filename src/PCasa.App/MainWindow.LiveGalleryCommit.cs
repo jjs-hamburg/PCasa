@@ -66,6 +66,7 @@ public partial class MainWindow
     {
         var ids=imageIds.Distinct().ToHashSet();
         if(ids.Count==0||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        foreach(var id in ids)_viewerOriginalCache.Invalidate(id);
         await _committedGalleryGate.WaitAsync();
         try
         {

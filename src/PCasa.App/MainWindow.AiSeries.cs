@@ -334,6 +334,7 @@ public partial class MainWindow
         var accepted=await ClaimAndAdmitExternalResultAsync(recipe,key,true);
         bool ownsPending=ExternalSaveBlocksImage(recipe.Decision,recipe.ImageId,recipe.ImageId)&&
             _pendingEditImageIds.Add(recipe.ImageId);
+        if(ownsPending)_viewerOriginalCache.Invalidate(recipe.ImageId);
         // Admission, not NAS publication, is the ownership boundary. The
         // existing recipe publishes each result, catalog delta and thumbnail.
         if(waitForCompletion)
@@ -359,10 +360,17 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("AI.SeriesSave."+key,ex);}
         finally
         {
-            if(ownsPendingImage)_pendingEditImageIds.Remove(imageId);
+            if(ownsPendingImage)
+            {
+                _pendingEditImageIds.Remove(imageId);
+                _viewerOriginalCache.Invalidate(imageId);
+            }
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 _taskManagerWindow?.RequestRefresh();
+                if(ownsPendingImage && IsCurrentViewerImage(imageId) &&
+                    _photoEditSession?.ImageId != imageId)
+                    ShowViewerImage(keepCurrentAsPlaceholder:true, forceOriginalReload:true);
                 if(_viewerOpen)UpdateEditControls();
             }
         }

@@ -274,8 +274,7 @@ public partial class MainWindow
             {
                 _galleryRotationWriting.Remove(id);
                 _pendingEditImageIds.Remove(id);
-                _viewerOriginalCache.Remove(id);
-                _viewerOriginalLru.Remove(id);
+                _viewerOriginalCache.Invalidate(id);
             }
         }
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;

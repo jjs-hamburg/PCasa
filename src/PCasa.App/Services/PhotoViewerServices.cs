@@ -50,7 +50,8 @@ public static class PhotoViewerImageLoader
     }
 
     public static (BitmapSource Bitmap, byte[] Hash) LoadVerified(
-        PhotoViewerImageInfo info, int requiredSize, CancellationToken token)
+        PhotoViewerImageInfo info, int requiredSize, CancellationToken token,
+        ViewerCachedOriginal? cached = null)
     {
         using var lease = SourceFileLocks.Enter(info.LocalPath, token);
         using var input = new FileStream(info.LocalPath, FileMode.Open, FileAccess.Read,
@@ -66,12 +67,16 @@ public static class PhotoViewerImageLoader
             // AsTask provides a blocking wait on this foreground worker.
             input.ReadExactlyAsync(bytes.AsMemory(), token).AsTask().GetAwaiter().GetResult();
             var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+            if (MatchesCache(hash)) return (cached!.Bitmap, hash);
             using var memory = new MemoryStream(bytes, writable: false);
             return (LoadLocked(info, requiredSize, token, memory), hash);
         }
         var fingerprint = System.Security.Cryptography.SHA256.HashDataAsync(input, token)
             .AsTask().GetAwaiter().GetResult();
-        return (LoadLocked(info, requiredSize, token), fingerprint);
+        return (MatchesCache(fingerprint) ? cached!.Bitmap : LoadLocked(info, requiredSize, token), fingerprint);
+
+        bool MatchesCache(byte[] hash) => cached is not null &&
+            cached.RequiredSize >= requiredSize && cached.Hash.AsSpan().SequenceEqual(hash);
     }
 
     // The caller owns an immutable, private local snapshot and retains

@@ -1020,12 +1020,12 @@ public partial class MainWindow
                     if (_straightenActive) LeaveStraighten();
                     if (_advancedToneActive) LeaveAdvancedTone();
                 }
-                _viewerOriginalCache.Remove(request.ImageId);
+                _viewerOriginalCache.Invalidate(request.ImageId);
                 _ = RefreshRestoreBadgesAsync();
                 // The P0 transaction below owns the immediate re-index.
                 // Do not also enqueue the same file as a redundant P3 scan.
-                if (_viewerOpen && _viewerImageInfo?.Id == request.ImageId)
-                    ShowViewerImage(keepCurrentAsPlaceholder: true);
+                if (IsCurrentViewerImage(request.ImageId))
+                    ShowViewerImage(keepCurrentAsPlaceholder: true, forceOriginalReload: true);
                 // The direct write already reconciled the source and
                 // its packed thumbnails before releasing the catalogue lease.
                 await RefreshCommittedGalleryImagesAsync(new[]{request.ImageId});

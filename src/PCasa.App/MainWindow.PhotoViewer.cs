@@ -57,9 +57,8 @@ public partial class MainWindow
     private (double X, double Y)? _viewerPendingImageCenter;
     private long _viewerNavigatorImageId = -1;
     private bool _viewerNavigatorWired;
-    private readonly Dictionary<long, (BitmapSource Bitmap, int RequiredSize)> _viewerOriginalCache = new();
-    private readonly LinkedList<long> _viewerOriginalLru = new();
-    private const long ViewerOriginalCacheLimit = 128L * 1024 * 1024;
+    private readonly ViewerOriginalCache _viewerOriginalCache = new();
+    private readonly ViewerNavigationPace _viewerNavigationPace = new();
     private PhotoViewerImageInfo? _viewerImageInfo;
     private bool _viewerFitToScreen = true;
     private double _viewerZoomPercent = 100;
@@ -123,6 +122,8 @@ public partial class MainWindow
             _viewerOpeningGalleryAnchor = (e.ImageId, _viewerOpeningScrollOffset - albumRow, album);
         _viewerOpeningFocusedImageId = _gallerySelection.FocusedId ?? e.ImageId;
         _viewerCurrentIndex = index;
+        _viewerNavigationDirection = 1;
+        _viewerNavigationPace.Reset();
         _viewerOpen = true;
         _=RefreshPersonViewAsync();
         UpdateEmptyCatalogPanel(false);
@@ -168,7 +169,11 @@ public partial class MainWindow
         if (position < 0) return;
         _viewerSequence = next;
         _viewerCurrentIndex = position;
+        _viewerNavigationPace.Reset();
+        UpdateViewerCacheWindow();
         UpdateViewerSequenceTitle();
+        if (_viewerHasOriginal && _viewerDecodeCancellation is { IsCancellationRequested:false } reads)
+            _ = PrefetchAdjacentViewerAsync(GetViewerRequiredPixelSize(), _viewerImageRequest, reads.Token);
     }
 
     // Align the navigation pair with the center of the image workspace,
@@ -241,7 +246,7 @@ public partial class MainWindow
         _ = UpdateSidebarContentAsync();
     }
 
-    private async void ShowViewerImage(bool keepCurrentAsPlaceholder = false, bool forceOriginalReload = false)
+    private async void ShowViewerImage(bool keepCurrentAsPlaceholder = false, bool forceOriginalReload = false, bool navigation = false)
     {
         if (!_viewerOpen || _viewerSequence is null || _viewerCurrentIndex < 0 ||
             _viewerCurrentIndex >= _viewerSequence.Count)
@@ -266,8 +271,7 @@ public partial class MainWindow
 
         if (forceOriginalReload)
         {
-            _viewerOriginalCache.Remove(wanted);
-            _viewerOriginalLru.Remove(wanted);
+            _viewerOriginalCache.Invalidate(wanted);
             _browsePageCache?.InvalidateImage(wanted);
         }
         ResetEditComparison();
@@ -279,6 +283,7 @@ public partial class MainWindow
         var version = ++_viewerImageRequest;
         _viewerHasOriginal = false;
         var entry = _viewerSequence.At(_viewerCurrentIndex);
+        UpdateViewerCacheWindow();
         if (VideoFormats.IsVideo(entry.FileName))
         {
             // Navigating from a still photo to a movie must never submit the
@@ -362,18 +367,6 @@ public partial class MainWindow
         var size = GetViewerRequiredPixelSize();
         _viewerPendingOriginalPixels = size;
 
-        if (!forceOriginalReload && keepCurrentAsPlaceholder && TryGetViewerOriginal(entry.ImageId, size, out var decoded))
-        {
-            _viewerHasOriginal = true;
-            _viewerPendingOriginalImageId = null;
-            _viewerPendingOriginalPixels = 0;
-            SetViewerBitmap(decoded);
-            SetViewerQualityMessage(null);
-            if (_cropToolsReady) UpdateEditControls();
-            if(_viewerImageInfo is { } cachedInfo)_=StartViewerGifAsync(cachedInfo,size,version,token);
-            return;
-        }
-
         if (_viewerImageInfo is { } selected && IsPathKnownOffline(selected.LocalPath))
         {
             _viewerPendingOriginalImageId = null;
@@ -385,7 +378,17 @@ public partial class MainWindow
         }
 
         SetViewerQualityMessage("Verfeinerung …");
-        _ = LoadViewerOriginalAsync(entry.ImageId, size, version, token);
+        var rapid = navigation && _viewerNavigationPace.Rapid;
+        if (rapid)
+        {
+            _ = PrefetchAdjacentViewerAsync(size, version, token, immediate:true);
+            // Display prepared pixels immediately; avoid decoding originals
+            // for photos that are passed over during rapid key repetition.
+            try { await Task.Delay(150, token); }
+            catch (OperationCanceledException) { return; }
+            if (!IsCurrentViewerRequest(version, token)) return;
+        }
+        _ = LoadViewerOriginalAsync(entry.ImageId, size, version, token, rapid);
     }
 
     private void SetViewerQualityMessage(string? message)
@@ -395,45 +398,23 @@ public partial class MainWindow
             string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private bool TryGetViewerOriginal(long id, int requiredSize, out BitmapSource? bitmap)
+    private void UpdateViewerCacheWindow()
     {
-        if (_viewerOriginalCache.TryGetValue(id, out var cached) &&
-            cached.RequiredSize >= requiredSize)
-        {
-            _viewerOriginalLru.Remove(id);
-            _viewerOriginalLru.AddLast(id);
-            bitmap = cached.Bitmap;
-            return true;
-        }
-
-        bitmap = null;
-        return false;
+        if (_viewerSequence is { } sequence)
+            _viewerOriginalCache.SetWindow(ViewerOriginalCache.Plan(sequence,
+                _viewerCurrentIndex, _viewerNavigationDirection, _viewerNavigationPace.Rapid)
+                .Select(entry => entry.ImageId));
     }
 
-    private void CacheViewerOriginal(long id, int requiredSize, BitmapSource bitmap)
+    private bool IsCurrentViewerImage(long id) =>
+        _viewerOpen && _viewerSequence is { } sequence && _viewerCurrentIndex >= 0 &&
+        _viewerCurrentIndex < sequence.Count && sequence.At(_viewerCurrentIndex).ImageId == id;
+
+    private bool TryGetViewerOriginal(long id, int requiredSize, out BitmapSource? bitmap)
     {
-        if (_viewerOriginalCache.TryGetValue(id, out var existing) &&
-            existing.RequiredSize > requiredSize)
-        {
-            return;
-        }
-
-        _viewerOriginalCache[id] = (bitmap, requiredSize);
-        _viewerOriginalLru.Remove(id);
-        _viewerOriginalLru.AddLast(id);
-
-        // RAM remains bounded even when huge portrait/original images are viewed.
-        long bytes = _viewerOriginalCache.Values.Sum(
-            item => (long)item.Bitmap.PixelWidth * item.Bitmap.PixelHeight * 4);
-        while (_viewerOriginalCache.Count > 1 &&
-               (_viewerOriginalCache.Count > 3 || bytes > ViewerOriginalCacheLimit))
-        {
-            var oldest = _viewerOriginalLru.First!.Value;
-            _viewerOriginalLru.RemoveFirst();
-            var removed = _viewerOriginalCache[oldest];
-            _viewerOriginalCache.Remove(oldest);
-            bytes -= (long)removed.Bitmap.PixelWidth * removed.Bitmap.PixelHeight * 4;
-        }
+        bitmap = _pendingEditImageIds.Contains(id) ? null :
+            _viewerOriginalCache.Get(id, requiredSize)?.Bitmap;
+        return bitmap is not null;
     }
 
     private void SetViewerBitmap(BitmapSource? bitmap)
@@ -520,14 +501,18 @@ public partial class MainWindow
         long imageId,
         int requiredSize,
         int version,
-        CancellationToken token)
+        CancellationToken token,
+        bool prefetchStarted)
     {
         try
         {
             // A visible original is foreground read-only work. The scheduler
             // must never decide when it may start. Metadata and decode run
             // outside WPF; per-original SourceFileLocks still protects writers.
-            var info = _viewerImageInfo ??
+            var revision = _viewerOriginalCache.Revision(imageId);
+            var cached = _pendingEditImageIds.Contains(imageId) ? null :
+                _viewerOriginalCache.Get(imageId, requiredSize);
+            var info = _viewerImageInfo is { } known && known.Id == imageId ? known :
                 await Task.Run(
                     () => new PhotoViewerImageRepository(_database).Get(imageId), token);
             if (info is null)
@@ -535,7 +520,7 @@ public partial class MainWindow
             var loadWatch=System.Diagnostics.Stopwatch.StartNew();
             var verified = await _foregroundReadService.ReadViewerAsync(
                 info.LocalPath,
-                readToken => PhotoViewerImageLoader.LoadVerified(info, requiredSize, readToken),
+                readToken => PhotoViewerImageLoader.LoadVerified(info, requiredSize, readToken, cached),
                 token);
             var bitmap = verified.Bitmap;
             if(loadWatch.ElapsedMilliseconds>=100)
@@ -564,8 +549,7 @@ public partial class MainWindow
                 {
                     _viewerImageInfo = refreshed.Info;
                     _viewerCachedCameraDetails = refreshed.Camera;
-                    _viewerOriginalCache.Remove(imageId);
-                    _viewerOriginalLru.Remove(imageId);
+                    _viewerOriginalCache.Invalidate(imageId);
                     _browsePageCache?.InvalidateImage(imageId);
                 }
             }
@@ -574,15 +558,17 @@ public partial class MainWindow
                 _externalEditReview is not { PreviewReady: true, ResultPath: not null })
             {
                 _viewerHasOriginal = true;
-                CacheViewerOriginal(imageId, RawImageSource.IsRawPath(info.LocalPath)
-                    ? Math.Max(requiredSize, Math.Max(bitmap.PixelWidth, bitmap.PixelHeight))
-                    : requiredSize, bitmap);
+                if (!_pendingEditImageIds.Contains(imageId))
+                    _viewerOriginalCache.Store(imageId, revision, new ViewerCachedOriginal(bitmap,
+                        RawImageSource.IsRawPath(info.LocalPath)
+                        ? Math.Max(requiredSize, Math.Max(bitmap.PixelWidth, bitmap.PixelHeight))
+                        : requiredSize, verified.Hash));
                 if (_photoEditSession?.ImageId != imageId)
                     SetViewerBitmap(bitmap);
                 SetViewerQualityMessage(null);
                 if (_cropToolsReady) UpdateEditControls();
                 _=StartViewerGifAsync(info,requiredSize,version,token);
-                _=PrefetchAdjacentViewerAsync(requiredSize,version,token);
+                if (!prefetchStarted) _=PrefetchAdjacentViewerAsync(requiredSize,version,token);
             }
         }
         catch (OperationCanceledException)
@@ -590,6 +576,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            PCasaDiagnostics.Write("Viewer.Original", ex);
             if (IsCurrentViewerRequest(version, token))
             {
                 // Never silently leave a soft 192/384px cache image on screen.
@@ -612,32 +599,60 @@ public partial class MainWindow
         }
     }
 
-    // One speculative original in the current navigation direction, only
-    // after the visible image has loaded. The current request owns cancellation.
-    // Cached pixels are only an immediate preview; edits still require a
-    // fresh verified original in LoadViewerOriginalAsync.
-    private async Task PrefetchAdjacentViewerAsync(int size,int version,CancellationToken token)
+    // Follow the ordered window; obsolete requests cannot repopulate it.
+    // Speculative reads share one lane and never occupy both foreground lanes.
+    private async Task PrefetchAdjacentViewerAsync(int size,int version,CancellationToken token,bool immediate=false)
     {
         try
         {
-            var sequence=_viewerSequence;
-            if(sequence is null||!IsCurrentViewerRequest(version,token)||sequence.Count<2)return;
-            var next=sequence.Move(_viewerCurrentIndex,_viewerNavigationDirection);
-            if(next==_viewerCurrentIndex)return;
-            var entry=sequence.At(next);
-            if(VideoFormats.IsVideo(entry.FileName)||_pendingEditImageIds.Contains(entry.ImageId)||TryGetViewerOriginal(entry.ImageId,size,out _))return;
-            await Task.Delay(100,token);
-            var info=await Task.Run(()=>new PhotoViewerImageRepository(_database).Get(entry.ImageId),token);
-            if(info is null||IsPathKnownOffline(info.LocalPath)||info.ContentFingerprint is null)return;
-            var verified=await _foregroundReadService.ReadViewerAsync(info.LocalPath,
-                ct=>PhotoViewerImageLoader.LoadVerified(info,size,ct),token);
-            if(IsCurrentViewerRequest(version,token)&&!_pendingEditImageIds.Contains(entry.ImageId)&&info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
-                CacheViewerOriginal(entry.ImageId, RawImageSource.IsRawPath(info.LocalPath)
-                    ? Math.Max(size, Math.Max(verified.Bitmap.PixelWidth, verified.Bitmap.PixelHeight))
-                    : size, verified.Bitmap);
+            var sequence = _viewerSequence;
+            if (sequence is null || !IsCurrentViewerRequest(version, token)) return;
+            var current = sequence.At(_viewerCurrentIndex).ImageId;
+            var plan = ViewerOriginalCache.Plan(sequence, _viewerCurrentIndex,
+                _viewerNavigationDirection, _viewerNavigationPace.Rapid);
+            if (!immediate) await Task.Delay(100, token);
+            foreach (var entry in plan)
+            {
+                if (!IsCurrentViewerRequest(version, token) ||
+                    !ReferenceEquals(sequence, _viewerSequence)) return;
+                var id = entry.ImageId;
+                if (id == current || _pendingEditImageIds.Contains(id) ||
+                    _viewerOriginalCache.Get(id,size) is not null) continue;
+                var revision = _viewerOriginalCache.Revision(id);
+                if (revision is null) continue;
+                try
+                {
+                    var info = await Task.Run(() => new PhotoViewerImageRepository(_database).Get(id), token);
+                    if (info is null || IsPathKnownOffline(info.LocalPath) ||
+                        info.ContentFingerprint is null) continue;
+                    var width = Math.Max(1, info.Width);
+                    var height = Math.Max(1, info.Height);
+                    var scale = Math.Min(1d, size / (double)Math.Max(width,height));
+                    var estimatedBytes = (long)Math.Ceiling(width*scale) *
+                        (long)Math.Ceiling(height*scale) * 4;
+                    if (!_viewerOriginalCache.CanPrefetch(id, estimatedBytes) ||
+                        !IsCurrentViewerRequest(version, token) ||
+                        !ReferenceEquals(sequence, _viewerSequence) ||
+                        _pendingEditImageIds.Contains(id) ||
+                        _viewerOriginalCache.Revision(id) != revision) continue;
+                    var verified = await _foregroundReadService.ReadViewerPrefetchAsync(info.LocalPath,
+                        ct => PhotoViewerImageLoader.LoadVerified(info,size,ct), token);
+                    if (!IsCurrentViewerRequest(version, token) ||
+                        !ReferenceEquals(sequence, _viewerSequence)) return;
+                    if (!_pendingEditImageIds.Contains(id) &&
+                        info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
+                        _viewerOriginalCache.Store(id, revision, new ViewerCachedOriginal(verified.Bitmap,
+                            RawImageSource.IsRawPath(info.LocalPath)
+                            ? Math.Max(size, Math.Max(verified.Bitmap.PixelWidth, verified.Bitmap.PixelHeight))
+                            : size, verified.Hash));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    PCasaDiagnostics.Write("Viewer.Prefetch", ex);
+                }
+            }
         }
-        catch(OperationCanceledException){}
-        catch(Exception ex){PCasaDiagnostics.Write("Viewer.Prefetch",ex);}
+        catch (OperationCanceledException) {}
     }
 
     private ScrollViewer ActiveViewerScroller
@@ -1196,7 +1211,7 @@ public partial class MainWindow
                 (_externalEditReview is { Ready: true, ResultPath: not null } external &&
                     external.ImageId == id))
                 return;
-            if (TryGetViewerOriginal(id, required, out var bitmap) && bitmap is not null)
+            if (_viewerHasOriginal && TryGetViewerOriginal(id, required, out var bitmap) && bitmap is not null)
             {
                 SetViewerBitmap(bitmap);
                 SetViewerQualityMessage(null);
@@ -1233,10 +1248,11 @@ public partial class MainWindow
         if (next == _viewerCurrentIndex) return;
 
         _viewerNavigationDirection=direction;
+        _viewerNavigationPace.Observe(System.Diagnostics.Stopwatch.GetTimestamp());
         ClearViewerPersonFocus();
         _viewerCurrentIndex = next;
         SelectViewerImage(sequence.At(next).ImageId);
-        ShowViewerImage();
+        ShowViewerImage(navigation: true);
     }
 
     private void ViewerToggleFullscreen()
@@ -1835,7 +1851,7 @@ public partial class MainWindow
         _viewerZoomCancellation = null;
         _viewerImageInfo = null;
         _viewerOriginalCache.Clear();
-        _viewerOriginalLru.Clear();
+        _viewerNavigationPace.Reset();
         ++_viewerImageRequest;
 
         ReleaseViewerPan();

@@ -6907,13 +6907,20 @@ internal static class Program
             throw new Exception($"Initial import fingerprint: expected {Convert.ToHexString(expectedHash)}, " +
                 $"actual {(before.ContentFingerprint is null ? "NULL" : Convert.ToHexString(before.ContentFingerprint))}, " +
                 $"catalog path {before.LocalPath}.");
+        var firstDecode = PhotoViewerImageLoader.LoadVerified(before, 32, CancellationToken.None);
+        var prepared = new ViewerCachedOriginal(firstDecode.Bitmap, 32, firstDecode.Hash);
+        var reused = PhotoViewerImageLoader.LoadVerified(before, 32, CancellationToken.None, prepared);
+        if (!ReferenceEquals(prepared.Bitmap, reused.Bitmap))
+            throw new Exception("Verified cached original was redundantly decoded.");
         var stamp = File.GetLastWriteTimeUtc(path);
         var length = new FileInfo(path).Length;
         WriteTiff(200);
         File.SetLastWriteTimeUtc(path, stamp);
         if (new FileInfo(path).Length != length)
             throw new Exception("Invalid same-stamp fixture.");
-        var verified = PhotoViewerImageLoader.LoadVerified(before, 32, CancellationToken.None);
+        var verified = PhotoViewerImageLoader.LoadVerified(before, 32, CancellationToken.None, prepared);
+        if (ReferenceEquals(prepared.Bitmap, verified.Bitmap))
+            throw new Exception("A stale cached original survived a same-length, same-stamp replacement.");
         if (before.ContentFingerprint.SequenceEqual(verified.Hash))
             throw new Exception("Viewer accepted unchanged stamp as unchanged pixels.");
         var rebuilt = scanner.ScanFile(root, path, forceContentRefresh: true);

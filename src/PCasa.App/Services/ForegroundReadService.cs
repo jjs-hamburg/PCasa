@@ -15,10 +15,19 @@ public sealed class ForegroundReadService
     private readonly SemaphoreSlim _localExplorer = new(2, 2);
     private readonly SemaphoreSlim _remoteExplorer = new(2, 2);
     private readonly SemaphoreSlim _preview = new(2, 2);
+    private readonly SemaphoreSlim _viewerPrefetch = new(1, 1);
 
     public Task<T> ReadViewerAsync<T>(string path,
         Func<CancellationToken, T> read, CancellationToken token)
         => ReadAsync(path, _localViewer, _remoteViewer, read, token);
+
+    public async Task<T> ReadViewerPrefetchAsync<T>(string path,
+        Func<CancellationToken,T> read,CancellationToken token)
+    {
+        await _viewerPrefetch.WaitAsync(token).ConfigureAwait(false);
+        try { return await ReadViewerAsync(path,read,token).ConfigureAwait(false); }
+        finally { _viewerPrefetch.Release(); }
+    }
 
     public async Task<T> ReadPreviewAsync<T>(
         Func<CancellationToken, T> read, CancellationToken token)

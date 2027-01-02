@@ -545,7 +545,7 @@ public partial class MainWindow
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)
                 throw new IOException("Stapelauftrag wurde nicht vollständig abgeschlossen.");
             if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
-            foreach(var item in recipe.Items)_viewerOriginalCache.Remove(item.ImageId);
+            foreach(var item in recipe.Items)_viewerOriginalCache.Invalidate(item.ImageId);
             if(_viewerOpen&&_viewerImageInfo is { } viewer&&recipe.Items.FirstOrDefault(item=>item.ImageId==viewer.Id)?.Destination is string target)
             {
                 _viewerImageInfo=viewer with {LocalPath=target,FileName=Path.GetFileName(target)};

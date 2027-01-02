@@ -155,7 +155,7 @@ public partial class MainWindow
                     // invalidated its packed cache. Also drop any decoded
                     // old pixels (including the post-edit preview bridge).
                     _browsePageCache?.InvalidateImage(request.ImageId);
-                    _viewerOriginalCache.Remove(request.ImageId);
+                    _viewerOriginalCache.Invalidate(request.ImageId);
                     _ = RefreshRestoreBadgesAsync();
                     // Reuse the normal priority image reader for an immediate
                     // visible restored thumbnail. No filesystem access on the
@@ -182,8 +182,8 @@ public partial class MainWindow
                     }
                     // Direct restore reconciles the catalog and thumbnails
                     // under its own lease; no additional write job is needed.
-                    if (_viewerOpen && _viewerImageInfo?.Id == request.ImageId)
-                        ShowViewerImage(keepCurrentAsPlaceholder:true);
+                    if (IsCurrentViewerImage(request.ImageId))
+                        ShowViewerImage(keepCurrentAsPlaceholder:true, forceOriginalReload:true);
                     await RefreshBrowseGalleryAsync(forceIndexReload:true,
                         warmViewport:false);
                 }

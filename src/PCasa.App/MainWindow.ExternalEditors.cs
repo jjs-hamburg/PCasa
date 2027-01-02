@@ -1179,7 +1179,9 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
         {
             // The accepted writer already indexed and published the result.
             // No second thumbnail generation or whole-gallery reload.
-            _viewerOriginalCache.Remove(review.ImageId);
+            _viewerOriginalCache.Invalidate(review.ImageId);
+            if (IsCurrentViewerImage(review.ImageId) && _photoEditSession?.ImageId != review.ImageId)
+                ShowViewerImage(keepCurrentAsPlaceholder:true, forceOriginalReload:true);
             _=RefreshRestoreBadgesAsync();
             return;
         }
@@ -1194,7 +1196,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
             return command.ExecuteScalar() is { } v
                 ? Convert.ToInt64(v) : 0L;
         });
-        _viewerOriginalCache.Remove(review.ImageId);
+        _viewerOriginalCache.Invalidate(review.ImageId);
         _ = RefreshRestoreBadgesAsync();
         if (allowViewerActivation && committed is { } copyPath &&
             !copyPath.Equals(original, StringComparison.OrdinalIgnoreCase))
@@ -1216,12 +1218,12 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                     $"Saved={original}; ImageId={review.ImageId}; " +
                     $"InPublishedIndex=false; ViewerOpen={_viewerOpen}; " +
                     $"CurrentViewerId={_viewerImageInfo?.Id}");
-            if (allowViewerActivation && _viewerOpen && _viewerImageInfo?.Id == review.ImageId)
+            if (allowViewerActivation && IsCurrentViewerImage(review.ImageId))
             {
                 // The result has already been decoded for the review. Do not
                 // blank it while an asynchronous catalog/metadata/original
                 // re-read catches up with the just-replaced source file.
-                ShowViewerImage(keepCurrentAsPlaceholder: true);
+                ShowViewerImage(keepCurrentAsPlaceholder: true, forceOriginalReload: true);
             }
         }
     }

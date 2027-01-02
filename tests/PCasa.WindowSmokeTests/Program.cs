@@ -934,6 +934,7 @@ internal static class Program
         PCasa.App.MainWindow? window = null;
         try
         {
+            ViewerOriginalCacheFlow.Run();
             ExternalEditSmokeFlow.Run();
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
